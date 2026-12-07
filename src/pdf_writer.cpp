@@ -20,6 +20,9 @@ using FnGdipGetImageHeight = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, U
 using FnGdipSaveImageToStream = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, IStream*, GDIPCONST CLSID*, GDIPCONST Gdiplus::EncoderParameters*);
 using FnGdipBitmapLockBits = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpBitmap*, GDIPCONST Gdiplus::Rect*, UINT, Gdiplus::PixelFormat, Gdiplus::BitmapData*);
 using FnGdipBitmapUnlockBits = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpBitmap*, Gdiplus::BitmapData*);
+using FnGdipGetPropertyItemSize = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, PROPID, UINT*);
+using FnGdipGetPropertyItem = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, PROPID, UINT, Gdiplus::PropertyItem*);
+using FnGdipImageRotateFlip = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, Gdiplus::RotateFlipType);
 using FnGdipDisposeImage = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*);
 
 struct GdiPlusApi {
@@ -35,6 +38,9 @@ struct GdiPlusApi {
     FnGdipSaveImageToStream saveToStream = nullptr;
     FnGdipBitmapLockBits lockBits = nullptr;
     FnGdipBitmapUnlockBits unlockBits = nullptr;
+    FnGdipGetPropertyItemSize getPropSize = nullptr;
+    FnGdipGetPropertyItem getProp = nullptr;
+    FnGdipImageRotateFlip rotateFlip = nullptr;
     FnGdipDisposeImage disposeImage = nullptr;
     CLSID jpegClsid = {};
     bool hasJpeg = false;
@@ -76,6 +82,9 @@ bool InitGdiPlus(GdiPlusApi* api) {
     api->saveToStream = reinterpret_cast<FnGdipSaveImageToStream>(GetProcAddress(api->dll, "GdipSaveImageToStream"));
     api->lockBits     = reinterpret_cast<FnGdipBitmapLockBits>(GetProcAddress(api->dll, "GdipBitmapLockBits"));
     api->unlockBits   = reinterpret_cast<FnGdipBitmapUnlockBits>(GetProcAddress(api->dll, "GdipBitmapUnlockBits"));
+    api->getPropSize  = reinterpret_cast<FnGdipGetPropertyItemSize>(GetProcAddress(api->dll, "GdipGetPropertyItemSize"));
+    api->getProp      = reinterpret_cast<FnGdipGetPropertyItem>(GetProcAddress(api->dll, "GdipGetPropertyItem"));
+    api->rotateFlip   = reinterpret_cast<FnGdipImageRotateFlip>(GetProcAddress(api->dll, "GdipImageRotateFlip"));
     api->disposeImage = reinterpret_cast<FnGdipDisposeImage>(GetProcAddress(api->dll, "GdipDisposeImage"));
 
     if (!api->startup || !api->shutdown || !api->getEncSize || !api->getEncoders ||
@@ -95,6 +104,41 @@ bool InitGdiPlus(GdiPlusApi* api) {
 
     api->hasJpeg = (GetEncoderClsid(*api, L"image/jpeg", &api->jpegClsid) >= 0);
     return true;
+}
+
+WORD ApplyExifOrientation(const GdiPlusApi& api, Gdiplus::GpImage* img) {
+    if (!api.getPropSize || !api.getProp || !api.rotateFlip || !img) return 1;
+
+    constexpr PROPID kOrientationTag = 0x0112;
+    UINT size = 0;
+    if (api.getPropSize(img, kOrientationTag, &size) != Gdiplus::Ok || size < sizeof(Gdiplus::PropertyItem)) {
+        return 1;
+    }
+
+    auto* item = static_cast<Gdiplus::PropertyItem*>(HeapAlloc(GetProcessHeap(), 0, size));
+    if (!item) return 1;
+
+    WORD orient = 1;
+    if (api.getProp(img, kOrientationTag, size, item) == Gdiplus::Ok && item->value && item->length >= 2) {
+        orient = *static_cast<const WORD*>(item->value);
+        static const Gdiplus::RotateFlipType kMap[9] = {
+            Gdiplus::RotateNoneFlipNone,
+            Gdiplus::RotateNoneFlipNone, // 1
+            Gdiplus::RotateNoneFlipX,    // 2
+            Gdiplus::Rotate180FlipNone,  // 3
+            Gdiplus::RotateNoneFlipY,    // 4
+            Gdiplus::Rotate90FlipX,      // 5
+            Gdiplus::Rotate90FlipNone,   // 6
+            Gdiplus::Rotate270FlipX,     // 7
+            Gdiplus::Rotate270FlipNone   // 8
+        };
+        if (orient >= 2 && orient <= 8) {
+            api.rotateFlip(img, kMap[orient]);
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, item);
+    return orient;
 }
 
 void ShutdownGdiPlus(GdiPlusApi* api) {
@@ -254,6 +298,8 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         if (api.loadImage(imagePaths[i], &img) != Gdiplus::Ok || !img) {
             continue;
         }
+
+        ApplyExifOrientation(api, img);
 
         UINT imgW = 0, imgH = 0;
         api.getWidth(img, &imgW);
