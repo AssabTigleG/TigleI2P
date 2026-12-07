@@ -29,6 +29,7 @@ constexpr int IDC_STATUS    = 109;
 constexpr int IDC_PAGESIZE  = 110;
 constexpr int IDC_ORIENT    = 111;
 constexpr int IDC_MARGIN    = 112;
+constexpr int IDC_SCALE     = 113;
 
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 int g_pathCount = 0;
@@ -38,6 +39,7 @@ HWND g_hQuality = nullptr;
 HWND g_hPageSize = nullptr;
 HWND g_hOrient = nullptr;
 HWND g_hMargin = nullptr;
+HWND g_hScale = nullptr;
 HWND g_hStatus = nullptr;
 HFONT g_hFont = nullptr;
 
@@ -126,9 +128,15 @@ int RunCli(int argc, wchar_t** argv) {
             bool ok = false;
             int m = TigleI2P::ParseInt(argv[++i], &ok);
             if (ok && m >= 0 && m <= 144) opts.marginPt = m;
+        } else if ((TigleI2P::StrEqI(argv[i], L"-d") || TigleI2P::StrEqI(argv[i], L"/d")) && i + 1 < argc) {
+            bool ok = false;
+            int d = TigleI2P::ParseInt(argv[++i], &ok);
+            if (ok && d >= 36 && d <= 1200) opts.targetDpi = d;
+        } else if (TigleI2P::StrEqI(argv[i], L"--uniform-width") || TigleI2P::StrEqI(argv[i], L"/uniform")) {
+            opts.uniformWidth = true;
         } else if (TigleI2P::StrEqI(argv[i], L"-h") || TigleI2P::StrEqI(argv[i], L"/h") ||
                    TigleI2P::StrEqI(argv[i], L"--help") || TigleI2P::StrEqI(argv[i], L"/?")) {
-            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144]\r\n");
+            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144] [-d 96|150|300] [--uniform-width]\r\n");
             return 0;
         } else if (inputCount < kMaxImages) {
             inputs[inputCount++] = argv[i];
@@ -268,6 +276,11 @@ void OnExportPdf(HWND hwnd) {
     static const int kMargins[] = { 0, 10, 20, 36 };
     opts.marginPt = (mgSel >= 0 && mgSel < 4) ? kMargins[mgSel] : 0;
 
+    int scSel = static_cast<int>(SendMessageW(g_hScale, CB_GETCURSEL, 0, 0));
+    if (scSel == 1) opts.targetDpi = 150;
+    else if (scSel == 2) opts.targetDpi = 300;
+    else if (scSel == 3) opts.uniformWidth = true;
+
     const wchar_t* ptrs[kMaxImages] = {};
     for (int i = 0; i < g_pathCount; ++i) {
         ptrs[i] = g_paths[i];
@@ -369,6 +382,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hMargin, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"36 pt"));
             SendMessageW(g_hMargin, CB_SETCURSEL, 0, 0);
 
+            g_hScale = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                                       WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                       S(404, dpi), S(196, dpi), S(100, dpi), S(120, dpi),
+                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SCALE)), hInst, nullptr);
+            SendMessageW(g_hScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"96 DPI"));
+            SendMessageW(g_hScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"150 DPI"));
+            SendMessageW(g_hScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"300 DPI"));
+            SendMessageW(g_hScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Match 1st W"));
+            SendMessageW(g_hScale, CB_SETCURSEL, 0, 0);
+
             HWND hExp = CreateWindowExW(0, L"BUTTON", L"Export PDF...", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
                                         S(404, dpi), S(250, dpi), S(100, dpi), S(30, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EXPORT)), hInst, nullptr);
@@ -379,7 +402,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
 
             HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hQLbl, g_hQuality,
-                             hPLbl, g_hPageSize, g_hOrient, g_hMargin, hExp, g_hStatus };
+                             hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale, hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
             }

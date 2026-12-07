@@ -470,6 +470,7 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
 
     int nextObjId = 3;
     int pagesWritten = 0;
+    int firstWidthPt = 0;
 
     for (int i = 0; i < imageCount && w.ok; ++i) {
         Gdiplus::GpImage* img = nullptr;
@@ -518,10 +519,21 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
             continue;
         }
 
-        int imgPtW = MulDiv(static_cast<int>(imgW), 72, 96);
-        int imgPtH = MulDiv(static_cast<int>(imgH), 72, 96);
+        int dpi = (opts.targetDpi > 0) ? opts.targetDpi : 96;
+        int imgPtW = MulDiv(static_cast<int>(imgW), 72, dpi);
+        int imgPtH = MulDiv(static_cast<int>(imgH), 72, dpi);
         if (imgPtW < 1) imgPtW = 1;
         if (imgPtH < 1) imgPtH = 1;
+
+        if (opts.uniformWidth && opts.pageSize == PageSizePreset::FitImage) {
+            if (firstWidthPt == 0) {
+                firstWidthPt = imgPtW;
+            } else {
+                imgPtW = firstWidthPt;
+                imgPtH = static_cast<int>((static_cast<unsigned long long>(firstWidthPt) * imgH + imgW / 2) / imgW);
+                if (imgPtH < 1) imgPtH = 1;
+            }
+        }
 
         int margin = (opts.marginPt >= 0 && opts.marginPt <= 144) ? opts.marginPt : 0;
         int pageW = imgPtW + margin * 2;
