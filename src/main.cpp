@@ -24,7 +24,8 @@
 namespace {
 
 constexpr int kMaxImages = 256;
-constexpr wchar_t MAIN_CLASS[] = L"TigleI2PMainWindowClass";
+constexpr wchar_t MAIN_CLASS[]    = L"TigleI2PMainWindowClass";
+constexpr wchar_t PREVIEW_CLASS[] = L"TigleI2PPreviewClass";
 
 constexpr int IDC_LIST      = 101;
 constexpr int IDC_ADD       = 102;
@@ -49,8 +50,6 @@ constexpr int IDC_OPENAFTER = 120;
 constexpr int IDC_CTXMENU   = 121;
 constexpr int IDC_QUALSLIDE = 122;
 constexpr int IDC_QUALVAL   = 123;
-
-constexpr UINT_PTR PREVIEW_RESIZE_TIMER = 2;
 
 constexpr UINT WM_APP_PROGRESS = WM_APP + 10;
 constexpr UINT WM_APP_DONE     = WM_APP + 11;
@@ -129,6 +128,8 @@ HWND g_hOpenAfter = nullptr;
 HWND g_hCtxMenu = nullptr;
 HWND g_hPreview = nullptr;
 HBITMAP g_hPreviewBmp = nullptr;
+int g_previewW = 0;
+int g_previewH = 0;
 HWND g_hExp = nullptr;
 HWND g_hQLbl = nullptr;
 HWND g_hQuality = nullptr;
@@ -428,10 +429,11 @@ void SwapPaths(int a, int b);
 void UpdatePreview() {
     if (!g_hPreview) return;
     if (g_hPreviewBmp) {
-        SendMessageW(g_hPreview, STM_SETIMAGE, IMAGE_BITMAP, 0);
         DeleteObject(g_hPreviewBmp);
         g_hPreviewBmp = nullptr;
     }
+    g_previewW = 0;
+    g_previewH = 0;
 
     int sel = -1;
     int count = static_cast<int>(SendMessageW(g_hList, LB_GETSELCOUNT, 0, 0));
@@ -439,14 +441,67 @@ void UpdatePreview() {
         SendMessageW(g_hList, LB_GETSELITEMS, 1, reinterpret_cast<LPARAM>(&sel));
     }
     if (sel >= 0 && sel < g_pathCount) {
-        RECT prc = {};
-        GetClientRect(g_hPreview, &prc);
-        if (prc.right > 4 && prc.bottom > 4) {
-            COLORREF bg = g_darkMode ? RGB(45, 45, 45) : GetSysColor(COLOR_WINDOW);
-            g_hPreviewBmp = TigleI2P::CreateThumbnailBitmap(g_paths[sel], prc.right, prc.bottom, bg);
-            SendMessageW(g_hPreview, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(g_hPreviewBmp));
+        g_hPreviewBmp = TigleI2P::CreatePreviewBitmap(g_paths[sel], 1600, &g_previewW, &g_previewH);
+    }
+    InvalidateRect(g_hPreview, nullptr, FALSE);
+}
+
+LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    switch (uMsg) {
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc = {};
+            GetClientRect(hwnd, &rc);
+            int boxW = rc.right;
+            int boxH = rc.bottom;
+            if (boxW > 0 && boxH > 0) {
+                HDC hdcBack = CreateCompatibleDC(hdc);
+                HBITMAP hbmBack = CreateCompatibleBitmap(hdc, boxW, boxH);
+                HGDIOBJ oldBack = SelectObject(hdcBack, hbmBack);
+
+                COLORREF bg = g_darkMode ? RGB(38, 38, 38) : GetSysColor(COLOR_WINDOW);
+                HBRUSH hBr = CreateSolidBrush(bg);
+                FillRect(hdcBack, &rc, hBr);
+                DeleteObject(hBr);
+
+                if (g_hPreviewBmp && g_previewW > 0 && g_previewH > 0) {
+                    int fitW = boxW;
+                    int fitH = boxH;
+                    if (static_cast<unsigned long long>(g_previewW) * boxH >=
+                        static_cast<unsigned long long>(boxW) * g_previewH) {
+                        fitH = static_cast<int>((static_cast<unsigned long long>(boxW) * g_previewH + g_previewW / 2) / g_previewW);
+                    } else {
+                        fitW = static_cast<int>((static_cast<unsigned long long>(boxH) * g_previewW + g_previewH / 2) / g_previewH);
+                    }
+                    if (fitW < 1) fitW = 1;
+                    if (fitH < 1) fitH = 1;
+
+                    int dx = (boxW - fitW) / 2;
+                    int dy = (boxH - fitH) / 2;
+
+                    HDC hdcSrc = CreateCompatibleDC(hdc);
+                    HGDIOBJ oldSrc = SelectObject(hdcSrc, g_hPreviewBmp);
+                    SetStretchBltMode(hdcBack, HALFTONE);
+                    SetBrushOrgEx(hdcBack, 0, 0, nullptr);
+                    StretchBlt(hdcBack, dx, dy, fitW, fitH, hdcSrc, 0, 0, g_previewW, g_previewH, SRCCOPY);
+                    SelectObject(hdcSrc, oldSrc);
+                    DeleteDC(hdcSrc);
+                }
+
+                BitBlt(hdc, 0, 0, boxW, boxH, hdcBack, 0, 0, SRCCOPY);
+                SelectObject(hdcBack, oldBack);
+                DeleteObject(hbmBack);
+                DeleteDC(hdcBack);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
         }
     }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
 void RefreshListBox(int selectIdx) {
@@ -983,8 +1038,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             g_hPageNum = CreateWindowExW(0, L"BUTTON", L"Page Numbers", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                          0, 0, 10, 10,
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAGENUM)), hInst, nullptr);
-            g_hPreview = CreateWindowExW(WS_EX_STATICEDGE, L"STATIC", nullptr,
-                                         WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE,
+            g_hPreview = CreateWindowExW(WS_EX_STATICEDGE, PREVIEW_CLASS, nullptr,
+                                         WS_CHILD | WS_VISIBLE,
                                          0, 0, 10, 10,
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PREVIEW)), hInst, nullptr);
             g_hSplit = CreateWindowExW(0, L"BUTTON", L"Split 1:1", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
@@ -1037,15 +1092,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
         case WM_SIZE: {
             LayoutControls(hwnd);
-            SetTimer(hwnd, PREVIEW_RESIZE_TIMER, 60, nullptr);
-            return 0;
-        }
-
-        case WM_TIMER: {
-            if (wParam == PREVIEW_RESIZE_TIMER) {
-                KillTimer(hwnd, PREVIEW_RESIZE_TIMER);
-                UpdatePreview();
-            }
+            InvalidateRect(g_hPreview, nullptr, FALSE);
             return 0;
         }
 
@@ -1281,6 +1328,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
+
+    WNDCLASSEXW pwc = { sizeof(pwc) };
+    pwc.lpfnWndProc = PreviewWndProc;
+    pwc.hInstance = hInstance;
+    pwc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    pwc.lpszClassName = PREVIEW_CLASS;
+    RegisterClassExW(&pwc);
 
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc = MainWndProc;

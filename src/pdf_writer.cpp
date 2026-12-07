@@ -722,8 +722,8 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
     return pagesWritten;
 }
 
-HBITMAP CreateThumbnailBitmap(const wchar_t* imagePath, int boxW, int boxH, COLORREF bgColor) {
-    if (!imagePath || boxW <= 0 || boxH <= 0) return nullptr;
+HBITMAP CreatePreviewBitmap(const wchar_t* imagePath, int maxDim, int* outW, int* outH) {
+    if (!imagePath || maxDim <= 0) return nullptr;
 
     GdiPlusApi api;
     if (!InitGdiPlus(&api) || !api.createFromHdc || !api.drawImageRectI || !api.deleteGraphics) {
@@ -744,35 +744,37 @@ HBITMAP CreateThumbnailBitmap(const wchar_t* imagePath, int boxW, int boxH, COLO
 
     HBITMAP hbm = nullptr;
     if (imgW > 0 && imgH > 0) {
+        int dstW = static_cast<int>(imgW);
+        int dstH = static_cast<int>(imgH);
+        if (dstW > maxDim || dstH > maxDim) {
+            if (dstW >= dstH) {
+                dstH = static_cast<int>((static_cast<unsigned long long>(maxDim) * imgH + imgW / 2) / imgW);
+                dstW = maxDim;
+            } else {
+                dstW = static_cast<int>((static_cast<unsigned long long>(maxDim) * imgW + imgH / 2) / imgH);
+                dstH = maxDim;
+            }
+            if (dstW < 1) dstW = 1;
+            if (dstH < 1) dstH = 1;
+        }
+
         HDC hdcScreen = GetDC(nullptr);
         if (hdcScreen) {
             HDC hdcMem = CreateCompatibleDC(hdcScreen);
-            hbm = CreateCompatibleBitmap(hdcScreen, boxW, boxH);
+            hbm = CreateCompatibleBitmap(hdcScreen, dstW, dstH);
             if (hdcMem && hbm) {
                 HGDIOBJ oldBm = SelectObject(hdcMem, hbm);
-                RECT rc = { 0, 0, boxW, boxH };
-                HBRUSH hBr = CreateSolidBrush(bgColor);
-                FillRect(hdcMem, &rc, hBr);
-                DeleteObject(hBr);
-
-                int drawW = boxW;
-                int drawH = boxH;
-                if (static_cast<unsigned long long>(imgW) * boxH >= static_cast<unsigned long long>(boxW) * imgH) {
-                    drawH = static_cast<int>((static_cast<unsigned long long>(boxW) * imgH + imgW / 2) / imgW);
-                } else {
-                    drawW = static_cast<int>((static_cast<unsigned long long>(boxH) * imgW + imgH / 2) / imgH);
-                }
-                if (drawW < 1) drawW = 1;
-                if (drawH < 1) drawH = 1;
-                int dx = (boxW - drawW) / 2;
-                int dy = (boxH - drawH) / 2;
+                RECT rc = { 0, 0, dstW, dstH };
+                FillRect(hdcMem, &rc, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
 
                 Gdiplus::GpGraphics* gfx = nullptr;
                 if (api.createFromHdc(hdcMem, &gfx) == Gdiplus::Ok && gfx) {
-                    api.drawImageRectI(gfx, img, dx, dy, drawW, drawH);
+                    api.drawImageRectI(gfx, img, 0, 0, dstW, dstH);
                     api.deleteGraphics(gfx);
                 }
                 SelectObject(hdcMem, oldBm);
+                if (outW) *outW = dstW;
+                if (outH) *outH = dstH;
             }
             if (hdcMem) DeleteDC(hdcMem);
             ReleaseDC(nullptr, hdcScreen);
