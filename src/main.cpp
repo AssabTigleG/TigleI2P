@@ -38,6 +38,7 @@ constexpr int IDC_SPLIT     = 115;
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 const wchar_t* g_exportPtrs[kMaxImages] = {};
 int g_pathCount = 0;
+int g_skippedDuplicates = 0;
 
 HWND g_hList = nullptr;
 HWND g_hQuality = nullptr;
@@ -199,9 +200,13 @@ int RunCli(int argc, wchar_t** argv) {
 
 void UpdateStatusCount() {
     if (!g_hStatus) return;
-    wchar_t buf[128] = {};
+    wchar_t buf[160] = {};
     if (g_pathCount == 0) {
         TigleI2P::StrCopy(buf, _countof(buf), L"Drop images here or click Add Images...");
+    } else if (g_skippedDuplicates > 0) {
+        wsprintfW(buf, L"%d image%s ready (%d duplicate%s skipped)",
+                  g_pathCount, (g_pathCount == 1) ? L"" : L"s",
+                  g_skippedDuplicates, (g_skippedDuplicates == 1) ? L"" : L"s");
     } else {
         wsprintfW(buf, L"%d image%s ready to export", g_pathCount, (g_pathCount == 1) ? L"" : L"s");
     }
@@ -222,6 +227,12 @@ void RefreshListBox(int selectIdx) {
 void AddImagePath(const wchar_t* path) {
     if (!path || path[0] == L'\0' || g_pathCount >= kMaxImages) return;
     if (!IsSupportedImageExt(path)) return;
+    for (int i = 0; i < g_pathCount; ++i) {
+        if (TigleI2P::StrEqI(g_paths[i], path)) {
+            ++g_skippedDuplicates;
+            return;
+        }
+    }
     TigleI2P::StrCopy(g_paths[g_pathCount++], MAX_PATH, path);
 }
 
@@ -281,6 +292,7 @@ void OnAddImages(HWND hwnd) {
     ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
 
     if (GetOpenFileNameW(&ofn)) {
+        g_skippedDuplicates = 0;
         const wchar_t* p = fileBuf;
         size_t firstLen = TigleI2P::StrLen(p);
         const wchar_t* next = p + firstLen + 1;
@@ -517,6 +529,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             HDROP hDrop = reinterpret_cast<HDROP>(wParam);
             UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
             int beforeCount = g_pathCount;
+            g_skippedDuplicates = 0;
             for (UINT i = 0; i < count && g_pathCount < kMaxImages; ++i) {
                 wchar_t path[MAX_PATH] = {};
                 if (DragQueryFileW(hDrop, i, path, MAX_PATH) > 0) {
@@ -567,6 +580,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     break;
                 case IDC_CLEAR:
                     g_pathCount = 0;
+                    g_skippedDuplicates = 0;
                     RefreshListBox(-1);
                     break;
                 case IDC_EXPORT:
