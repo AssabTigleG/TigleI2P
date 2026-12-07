@@ -451,8 +451,8 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         return 0;
     }
 
-    // Reserve object slots: 1=Catalog, 2=Pages, then 3 objects per page (Page, Contents, Image)
-    const int maxObjects = 2 + imageCount * 3;
+    // Reserve object slots: 1=Catalog, 2=Pages, then 3 objects per page (Page, Contents, Image), +1 for Info
+    const int maxObjects = 3 + imageCount * 3;
     auto* offsets = static_cast<unsigned long long*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (maxObjects + 1) * sizeof(unsigned long long)));
     auto* pageIds = static_cast<int*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, imageCount * sizeof(int)));
     if (!offsets || !pageIds) {
@@ -587,6 +587,33 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         wsprintfA(countBuf, "] /Count %d >>\nendobj\n", pagesWritten);
         w.WriteStr(countBuf);
 
+        // Info metadata object
+        int infoObj = nextObjId++;
+        offsets[infoObj] = w.offset;
+
+        const wchar_t* base = StrFindLast(outPdfPath, L'\\');
+        base = base ? (base + 1) : outPdfPath;
+        char titleUtf8[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, base, -1, titleUtf8, sizeof(titleUtf8) - 1, nullptr, nullptr);
+        char safeTitle[320] = {};
+        int tj = 0;
+        for (int ti = 0; titleUtf8[ti] != '\0' && tj + 2 < static_cast<int>(sizeof(safeTitle)); ++ti) {
+            char c = titleUtf8[ti];
+            if (c == '(' || c == ')' || c == '\\') {
+                safeTitle[tj++] = '\\';
+            }
+            safeTitle[tj++] = c;
+        }
+        safeTitle[tj] = '\0';
+
+        SYSTEMTIME st = {};
+        GetLocalTime(&st);
+        char infoBuf[512] = {};
+        wsprintfA(infoBuf,
+                  "%d 0 obj\n<< /Title (%s) /Creator (TigleI2P) /CreationDate (D:%04d%02d%02d%02d%02d%02d) >>\nendobj\n",
+                  infoObj, safeTitle, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        w.WriteStr(infoBuf);
+
         // Cross-reference table
         unsigned long long xrefOffset = w.offset;
         char hdr[64] = {};
@@ -599,8 +626,9 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
             w.WriteStr(entry);
         }
 
-        char trailer[128] = {};
-        wsprintfA(trailer, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%I64u\n%%%%EOF\n", nextObjId, xrefOffset);
+        char trailer[160] = {};
+        wsprintfA(trailer, "trailer\n<< /Size %d /Root 1 0 R /Info %d 0 R >>\nstartxref\n%I64u\n%%%%EOF\n",
+                  nextObjId, infoObj, xrefOffset);
         w.WriteStr(trailer);
     }
 
