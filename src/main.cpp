@@ -1,0 +1,438 @@
+#include <windows.h>
+#include <commdlg.h>
+#include <shellapi.h>
+
+#include "pdf_writer.hpp"
+#include "resource.h"
+#include "strutil.hpp"
+
+#pragma comment(lib, "kernel32.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "comdlg32.lib")
+
+namespace {
+
+constexpr int kMaxImages = 256;
+constexpr wchar_t MAIN_CLASS[] = L"TigleI2PMainWindowClass";
+
+constexpr int IDC_LIST      = 101;
+constexpr int IDC_ADD       = 102;
+constexpr int IDC_UP        = 103;
+constexpr int IDC_DOWN      = 104;
+constexpr int IDC_REMOVE    = 105;
+constexpr int IDC_CLEAR     = 106;
+constexpr int IDC_QUALITY   = 107;
+constexpr int IDC_EXPORT    = 108;
+constexpr int IDC_STATUS    = 109;
+
+wchar_t g_paths[kMaxImages][MAX_PATH] = {};
+int g_pathCount = 0;
+
+HWND g_hList = nullptr;
+HWND g_hQuality = nullptr;
+HWND g_hStatus = nullptr;
+HFONT g_hFont = nullptr;
+
+bool IsSupportedImageExt(const wchar_t* path) {
+    const wchar_t* dot = TigleI2P::StrFindLast(path, L'.');
+    if (!dot) return false;
+    return TigleI2P::StrEqI(dot, L".png") ||
+           TigleI2P::StrEqI(dot, L".jpg") ||
+           TigleI2P::StrEqI(dot, L".jpeg") ||
+           TigleI2P::StrEqI(dot, L".bmp") ||
+           TigleI2P::StrEqI(dot, L".gif") ||
+           TigleI2P::StrEqI(dot, L".tif") ||
+           TigleI2P::StrEqI(dot, L".tiff");
+}
+
+void WriteStdout(const wchar_t* text) {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!hOut || hOut == INVALID_HANDLE_VALUE) return;
+
+    char utf8[1024] = {};
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8) - 1, nullptr, nullptr);
+    if (bytes > 1) {
+        DWORD written = 0;
+        WriteFile(hOut, utf8, static_cast<DWORD>(bytes - 1), &written, nullptr);
+    }
+}
+
+TigleI2P::QualityMode ParseQualityArg(const wchar_t* s, bool* ok) {
+    if (ok) *ok = true;
+    if (TigleI2P::StrEqI(s, L"lossless") || TigleI2P::StrEqI(s, L"rgb")) {
+        return TigleI2P::QualityMode::LosslessRgb;
+    }
+    if (TigleI2P::StrEq(s, L"100")) return TigleI2P::QualityMode::Jpeg100;
+    if (TigleI2P::StrEq(s, L"85"))  return TigleI2P::QualityMode::Jpeg85;
+    if (TigleI2P::StrEq(s, L"75"))  return TigleI2P::QualityMode::Jpeg75;
+    if (TigleI2P::StrEq(s, L"50"))  return TigleI2P::QualityMode::Jpeg50;
+    if (ok) *ok = false;
+    return TigleI2P::QualityMode::Jpeg85;
+}
+
+void MakeDefaultPdfPath(const wchar_t* firstImage, wchar_t* outPdf, size_t outCount) {
+    TigleI2P::StrCopy(outPdf, outCount, firstImage);
+    const wchar_t* dot = TigleI2P::StrFindLast(outPdf, L'.');
+    const wchar_t* slash = TigleI2P::StrFindLast(outPdf, L'\\');
+    if (dot && (!slash || dot > slash)) {
+        size_t idx = static_cast<size_t>(dot - outPdf);
+        TigleI2P::StrCopy(outPdf + idx, outCount - idx, L".pdf");
+    } else {
+        size_t len = TigleI2P::StrLen(outPdf);
+        TigleI2P::StrCopy(outPdf + len, outCount - len, L".pdf");
+    }
+}
+
+int RunCli(int argc, wchar_t** argv) {
+    AttachConsole(ATTACH_PARENT_PROCESS);
+
+    const wchar_t* inputs[kMaxImages] = {};
+    int inputCount = 0;
+    const wchar_t* outPdf = nullptr;
+    TigleI2P::QualityMode quality = TigleI2P::QualityMode::Jpeg85;
+
+    for (int i = 1; i < argc; ++i) {
+        if ((TigleI2P::StrEqI(argv[i], L"-o") || TigleI2P::StrEqI(argv[i], L"/o")) && i + 1 < argc) {
+            outPdf = argv[++i];
+        } else if ((TigleI2P::StrEqI(argv[i], L"-q") || TigleI2P::StrEqI(argv[i], L"/q")) && i + 1 < argc) {
+            bool ok = false;
+            quality = ParseQualityArg(argv[++i], &ok);
+            if (!ok) {
+                WriteStdout(L"Invalid quality. Use: 100, 85, 75, 50, or lossless.\r\n");
+                return 1;
+            }
+        } else if (TigleI2P::StrEqI(argv[i], L"-h") || TigleI2P::StrEqI(argv[i], L"/h") ||
+                   TigleI2P::StrEqI(argv[i], L"--help") || TigleI2P::StrEqI(argv[i], L"/?")) {
+            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless]\r\n");
+            return 0;
+        } else if (inputCount < kMaxImages) {
+            inputs[inputCount++] = argv[i];
+        }
+    }
+
+    if (inputCount == 0) {
+        WriteStdout(L"No input images specified.\r\n");
+        return 1;
+    }
+
+    wchar_t defaultOut[MAX_PATH] = {};
+    if (!outPdf) {
+        MakeDefaultPdfPath(inputs[0], defaultOut, MAX_PATH);
+        outPdf = defaultOut;
+    }
+
+    int pages = TigleI2P::BuildPdfFromImages(inputs, inputCount, outPdf, quality);
+    if (pages <= 0) {
+        WriteStdout(L"Failed to create PDF.\r\n");
+        return 1;
+    }
+
+    wchar_t msg[384] = {};
+    wsprintfW(msg, L"Created %s (%d page%s)\r\n", outPdf, pages, (pages == 1) ? L"" : L"s");
+    WriteStdout(msg);
+    return 0;
+}
+
+void UpdateStatusCount() {
+    if (!g_hStatus) return;
+    wchar_t buf[128] = {};
+    if (g_pathCount == 0) {
+        TigleI2P::StrCopy(buf, _countof(buf), L"Drop images here or click Add Images...");
+    } else {
+        wsprintfW(buf, L"%d image%s ready to export", g_pathCount, (g_pathCount == 1) ? L"" : L"s");
+    }
+    SetWindowTextW(g_hStatus, buf);
+}
+
+void RefreshListBox(int selectIdx) {
+    SendMessageW(g_hList, LB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < g_pathCount; ++i) {
+        SendMessageW(g_hList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g_paths[i]));
+    }
+    if (selectIdx >= 0 && selectIdx < g_pathCount) {
+        SendMessageW(g_hList, LB_SETCURSEL, static_cast<WPARAM>(selectIdx), 0);
+    }
+    UpdateStatusCount();
+}
+
+void AddImagePath(const wchar_t* path) {
+    if (!path || path[0] == L'\0' || g_pathCount >= kMaxImages) return;
+    if (!IsSupportedImageExt(path)) return;
+    TigleI2P::StrCopy(g_paths[g_pathCount++], MAX_PATH, path);
+}
+
+void OnAddImages(HWND hwnd) {
+    constexpr DWORD kBufChars = 16384;
+    auto* fileBuf = static_cast<wchar_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, kBufChars * sizeof(wchar_t)));
+    if (!fileBuf) return;
+
+    OPENFILENAMEW ofn = { sizeof(ofn) };
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = L"Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = kBufChars;
+    ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+
+    if (GetOpenFileNameW(&ofn)) {
+        const wchar_t* p = fileBuf;
+        size_t firstLen = TigleI2P::StrLen(p);
+        const wchar_t* next = p + firstLen + 1;
+        if (*next == L'\0') {
+            AddImagePath(p);
+        } else {
+            while (*next != L'\0' && g_pathCount < kMaxImages) {
+                wchar_t full[MAX_PATH] = {};
+                wsprintfW(full, L"%s\\%s", p, next);
+                AddImagePath(full);
+                next += TigleI2P::StrLen(next) + 1;
+            }
+        }
+        RefreshListBox(g_pathCount - 1);
+    }
+
+    HeapFree(GetProcessHeap(), 0, fileBuf);
+}
+
+void SwapPaths(int a, int b) {
+    wchar_t tmp[MAX_PATH] = {};
+    TigleI2P::StrCopy(tmp, MAX_PATH, g_paths[a]);
+    TigleI2P::StrCopy(g_paths[a], MAX_PATH, g_paths[b]);
+    TigleI2P::StrCopy(g_paths[b], MAX_PATH, tmp);
+}
+
+void OnExportPdf(HWND hwnd) {
+    if (g_pathCount == 0) {
+        MessageBoxW(hwnd, L"Add at least one image first.", L"TigleI2P", MB_ICONINFORMATION | MB_OK);
+        return;
+    }
+
+    wchar_t outPath[MAX_PATH] = {};
+    MakeDefaultPdfPath(g_paths[0], outPath, MAX_PATH);
+
+    OPENFILENAMEW sfn = { sizeof(sfn) };
+    sfn.hwndOwner = hwnd;
+    sfn.lpstrFilter = L"PDF Document (*.pdf)\0*.pdf\0";
+    sfn.lpstrDefExt = L"pdf";
+    sfn.lpstrFile = outPath;
+    sfn.nMaxFile = MAX_PATH;
+    sfn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+
+    if (!GetSaveFileNameW(&sfn)) return;
+
+    int sel = static_cast<int>(SendMessageW(g_hQuality, CB_GETCURSEL, 0, 0));
+    static const TigleI2P::QualityMode kModes[] = {
+        TigleI2P::QualityMode::Jpeg85,
+        TigleI2P::QualityMode::Jpeg100,
+        TigleI2P::QualityMode::Jpeg75,
+        TigleI2P::QualityMode::Jpeg50,
+        TigleI2P::QualityMode::LosslessRgb
+    };
+    TigleI2P::QualityMode mode = (sel >= 0 && sel < 5) ? kModes[sel] : TigleI2P::QualityMode::Jpeg85;
+
+    const wchar_t* ptrs[kMaxImages] = {};
+    for (int i = 0; i < g_pathCount; ++i) {
+        ptrs[i] = g_paths[i];
+    }
+
+    int pages = TigleI2P::BuildPdfFromImages(ptrs, g_pathCount, outPath, mode);
+    if (pages > 0) {
+        wchar_t msg[384] = {};
+        const wchar_t* base = TigleI2P::StrFindLast(outPath, L'\\');
+        base = base ? (base + 1) : outPath;
+        wsprintfW(msg, L"Exported %d page%s to %s", pages, (pages == 1) ? L"" : L"s", base);
+        SetWindowTextW(g_hStatus, msg);
+    } else {
+        MessageBoxW(hwnd, L"Failed to export PDF. Check file permissions and image formats.",
+                    L"TigleI2P Error", MB_ICONERROR | MB_OK);
+    }
+}
+
+int S(int px, int dpi) {
+    return MulDiv(px, dpi, 96);
+}
+
+LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    switch (uMsg) {
+        case WM_CREATE: {
+            int dpi = static_cast<int>(GetDpiForWindow(hwnd));
+            if (dpi <= 0) dpi = 96;
+
+            g_hFont = CreateFontW(-S(13, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+
+            HINSTANCE hInst = GetModuleHandleW(nullptr);
+            g_hList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr,
+                                      WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                                      S(12, dpi), S(12, dpi), S(380, dpi), S(268, dpi),
+                                      hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LIST)), hInst, nullptr);
+
+            HWND hAdd = CreateWindowExW(0, L"BUTTON", L"Add Images...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                        S(404, dpi), S(12, dpi), S(100, dpi), S(28, dpi),
+                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_ADD)), hInst, nullptr);
+            HWND hUp = CreateWindowExW(0, L"BUTTON", L"Move Up", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                       S(404, dpi), S(48, dpi), S(100, dpi), S(28, dpi),
+                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_UP)), hInst, nullptr);
+            HWND hDown = CreateWindowExW(0, L"BUTTON", L"Move Down", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                         S(404, dpi), S(84, dpi), S(100, dpi), S(28, dpi),
+                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_DOWN)), hInst, nullptr);
+            HWND hRem = CreateWindowExW(0, L"BUTTON", L"Remove", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                        S(404, dpi), S(120, dpi), S(100, dpi), S(28, dpi),
+                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_REMOVE)), hInst, nullptr);
+            HWND hClr = CreateWindowExW(0, L"BUTTON", L"Clear", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                        S(404, dpi), S(156, dpi), S(100, dpi), S(28, dpi),
+                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CLEAR)), hInst, nullptr);
+
+            HWND hQLbl = CreateWindowExW(0, L"STATIC", L"Quality:", WS_CHILD | WS_VISIBLE,
+                                         S(12, dpi), S(294, dpi), S(54, dpi), S(22, dpi),
+                                         hwnd, nullptr, hInst, nullptr);
+            g_hQuality = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                                         WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                         S(70, dpi), S(290, dpi), S(150, dpi), S(140, dpi),
+                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_QUALITY)), hInst, nullptr);
+
+            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"85% (Default)"));
+            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100% (Max)"));
+            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"75% (Balanced)"));
+            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"50% (Compact)"));
+            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Lossless (RGB)"));
+            SendMessageW(g_hQuality, CB_SETCURSEL, 0, 0);
+
+            HWND hExp = CreateWindowExW(0, L"BUTTON", L"Export PDF...", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                                        S(384, dpi), S(288, dpi), S(120, dpi), S(30, dpi),
+                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EXPORT)), hInst, nullptr);
+
+            g_hStatus = CreateWindowExW(0, L"STATIC", L"Drop images here or click Add Images...",
+                                        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_PATHELLIPSIS,
+                                        S(12, dpi), S(328, dpi), S(492, dpi), S(20, dpi),
+                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
+
+            HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hQLbl, g_hQuality, hExp, g_hStatus };
+            for (HWND c : ctrls) {
+                SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
+            }
+
+            DragAcceptFiles(hwnd, TRUE);
+            return 0;
+        }
+
+        case WM_DROPFILES: {
+            HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+            UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count && g_pathCount < kMaxImages; ++i) {
+                wchar_t path[MAX_PATH] = {};
+                if (DragQueryFileW(hDrop, i, path, MAX_PATH) > 0) {
+                    AddImagePath(path);
+                }
+            }
+            DragFinish(hDrop);
+            RefreshListBox(g_pathCount - 1);
+            return 0;
+        }
+
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            int sel = static_cast<int>(SendMessageW(g_hList, LB_GETCURSEL, 0, 0));
+
+            switch (id) {
+                case IDC_ADD:
+                    OnAddImages(hwnd);
+                    break;
+                case IDC_UP:
+                    if (sel > 0 && sel < g_pathCount) {
+                        SwapPaths(sel, sel - 1);
+                        RefreshListBox(sel - 1);
+                    }
+                    break;
+                case IDC_DOWN:
+                    if (sel >= 0 && sel + 1 < g_pathCount) {
+                        SwapPaths(sel, sel + 1);
+                        RefreshListBox(sel + 1);
+                    }
+                    break;
+                case IDC_REMOVE:
+                    if (sel >= 0 && sel < g_pathCount) {
+                        for (int i = sel; i + 1 < g_pathCount; ++i) {
+                            TigleI2P::StrCopy(g_paths[i], MAX_PATH, g_paths[i + 1]);
+                        }
+                        --g_pathCount;
+                        RefreshListBox((sel < g_pathCount) ? sel : (g_pathCount - 1));
+                    }
+                    break;
+                case IDC_CLEAR:
+                    g_pathCount = 0;
+                    RefreshListBox(-1);
+                    break;
+                case IDC_EXPORT:
+                    OnExportPdf(hwnd);
+                    break;
+            }
+            return 0;
+        }
+
+        case WM_DESTROY: {
+            if (g_hFont) {
+                DeleteObject(g_hFont);
+                g_hFont = nullptr;
+            }
+            PostQuitMessage(0);
+            return 0;
+        }
+    }
+
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc > 1) {
+        int code = RunCli(argc, argv);
+        LocalFree(argv);
+        return code;
+    }
+    if (argv) LocalFree(argv);
+
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.lpfnWndProc = MainWndProc;
+    wc.hInstance = hInstance;
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_TIGLEI2P));
+    wc.hIconSm = wc.hIcon;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = MAIN_CLASS;
+    if (!RegisterClassExW(&wc)) return 1;
+
+    int dpi = static_cast<int>(GetDpiForSystem());
+    if (dpi <= 0) dpi = 96;
+    RECT wr = { 0, 0, S(520, dpi), S(360, dpi) };
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    AdjustWindowRectEx(&wr, style, FALSE, 0);
+
+    HWND hwnd = CreateWindowExW(0, MAIN_CLASS, L"TigleI2P — Image to PDF", style,
+                                CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top,
+                                nullptr, nullptr, hInstance, nullptr);
+    if (!hwnd) return 1;
+
+    ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    return static_cast<int>(msg.wParam);
+}
+
+extern "C" void WINAPI wWinMainCRTStartup() {
+    int exitCode = wWinMain(GetModuleHandleW(nullptr), nullptr, nullptr, SW_SHOWDEFAULT);
+    ExitProcess(static_cast<UINT>(exitCode));
+}

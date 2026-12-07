@@ -1,0 +1,4 @@
+#include "resource.h"
+
+IDI_TIGLEI2P ICON "tiglei2p.ico"
+1 24 "tiglei2p.manifest"
