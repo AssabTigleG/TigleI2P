@@ -130,6 +130,13 @@ HWND g_hPreview = nullptr;
 HBITMAP g_hPreviewBmp = nullptr;
 int g_previewW = 0;
 int g_previewH = 0;
+int g_zoomPct = 100;
+int g_panX = 0;
+int g_panY = 0;
+bool g_panDragging = false;
+POINT g_panStart = {};
+int g_panStartX = 0;
+int g_panStartY = 0;
 HWND g_hExp = nullptr;
 HWND g_hQLbl = nullptr;
 HWND g_hQuality = nullptr;
@@ -434,6 +441,10 @@ void UpdatePreview() {
     }
     g_previewW = 0;
     g_previewH = 0;
+    g_zoomPct = 100;
+    g_panX = 0;
+    g_panY = 0;
+    g_panDragging = false;
 
     int sel = -1;
     int count = static_cast<int>(SendMessageW(g_hList, LB_GETSELCOUNT, 0, 0));
@@ -446,10 +457,101 @@ void UpdatePreview() {
     InvalidateRect(g_hPreview, nullptr, FALSE);
 }
 
+void ComputePreviewFit(int boxW, int boxH, int* outFitW, int* outFitH) {
+    int fitW = boxW;
+    int fitH = boxH;
+    if (static_cast<unsigned long long>(g_previewW) * boxH >=
+        static_cast<unsigned long long>(boxW) * g_previewH) {
+        fitH = static_cast<int>((static_cast<unsigned long long>(boxW) * g_previewH + g_previewW / 2) / g_previewW);
+    } else {
+        fitW = static_cast<int>((static_cast<unsigned long long>(boxH) * g_previewW + g_previewH / 2) / g_previewH);
+    }
+    *outFitW = (fitW < 1) ? 1 : fitW;
+    *outFitH = (fitH < 1) ? 1 : fitH;
+}
+
+void ClampPreviewPan(int boxW, int boxH, int drawW, int drawH) {
+    int maxX = (drawW > boxW) ? ((drawW - boxW) / 2) : 0;
+    int maxY = (drawH > boxH) ? ((drawH - boxH) / 2) : 0;
+    if (g_panX < -maxX) g_panX = -maxX;
+    if (g_panX > maxX)  g_panX = maxX;
+    if (g_panY < -maxY) g_panY = -maxY;
+    if (g_panY > maxY)  g_panY = maxY;
+}
+
 LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
         case WM_ERASEBKGND:
             return 1;
+
+        case WM_SETCURSOR:
+            if (g_hPreviewBmp && g_zoomPct > 100) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                return TRUE;
+            }
+            break;
+
+        case WM_MOUSEWHEEL: {
+            if (!g_hPreviewBmp || g_previewW <= 0 || g_previewH <= 0) return 0;
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            int next = (delta > 0) ? ((g_zoomPct * 5 + 2) / 4) : ((g_zoomPct * 4 + 2) / 5);
+            if (delta > 0 && next < g_zoomPct + 25) next = g_zoomPct + 25;
+            if (delta < 0 && next > g_zoomPct - 25) next = g_zoomPct - 25;
+            if (next < 100) next = 100;
+            if (next > 800) next = 800;
+
+            if (next != g_zoomPct) {
+                g_zoomPct = next;
+                if (g_zoomPct == 100) {
+                    g_panX = 0;
+                    g_panY = 0;
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+
+        case WM_LBUTTONDOWN: {
+            SetFocus(hwnd);
+            if (g_hPreviewBmp && g_zoomPct > 100) {
+                g_panDragging = true;
+                g_panStart.x = static_cast<short>(LOWORD(lParam));
+                g_panStart.y = static_cast<short>(HIWORD(lParam));
+                g_panStartX = g_panX;
+                g_panStartY = g_panY;
+                SetCapture(hwnd);
+            }
+            return 0;
+        }
+
+        case WM_MOUSEMOVE: {
+            if (g_panDragging) {
+                int cx = static_cast<short>(LOWORD(lParam));
+                int cy = static_cast<short>(HIWORD(lParam));
+                g_panX = g_panStartX + (cx - g_panStart.x);
+                g_panY = g_panStartY + (cy - g_panStart.y);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+
+        case WM_LBUTTONUP: {
+            if (g_panDragging) {
+                g_panDragging = false;
+                ReleaseCapture();
+            }
+            return 0;
+        }
+
+        case WM_LBUTTONDBLCLK: {
+            if (g_zoomPct != 100 || g_panX != 0 || g_panY != 0) {
+                g_zoomPct = 100;
+                g_panX = 0;
+                g_panY = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
 
         case WM_PAINT: {
             PAINTSTRUCT ps;
@@ -469,27 +571,37 @@ LRESULT CALLBACK PreviewWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
                 DeleteObject(hBr);
 
                 if (g_hPreviewBmp && g_previewW > 0 && g_previewH > 0) {
-                    int fitW = boxW;
-                    int fitH = boxH;
-                    if (static_cast<unsigned long long>(g_previewW) * boxH >=
-                        static_cast<unsigned long long>(boxW) * g_previewH) {
-                        fitH = static_cast<int>((static_cast<unsigned long long>(boxW) * g_previewH + g_previewW / 2) / g_previewW);
-                    } else {
-                        fitW = static_cast<int>((static_cast<unsigned long long>(boxH) * g_previewW + g_previewH / 2) / g_previewH);
-                    }
-                    if (fitW < 1) fitW = 1;
-                    if (fitH < 1) fitH = 1;
+                    int fitW = 0, fitH = 0;
+                    ComputePreviewFit(boxW, boxH, &fitW, &fitH);
 
-                    int dx = (boxW - fitW) / 2;
-                    int dy = (boxH - fitH) / 2;
+                    int drawW = (fitW * g_zoomPct + 50) / 100;
+                    int drawH = (fitH * g_zoomPct + 50) / 100;
+                    if (drawW < 1) drawW = 1;
+                    if (drawH < 1) drawH = 1;
+
+                    ClampPreviewPan(boxW, boxH, drawW, drawH);
+                    int dx = (boxW - drawW) / 2 + g_panX;
+                    int dy = (boxH - drawH) / 2 + g_panY;
 
                     HDC hdcSrc = CreateCompatibleDC(hdc);
                     HGDIOBJ oldSrc = SelectObject(hdcSrc, g_hPreviewBmp);
                     SetStretchBltMode(hdcBack, HALFTONE);
                     SetBrushOrgEx(hdcBack, 0, 0, nullptr);
-                    StretchBlt(hdcBack, dx, dy, fitW, fitH, hdcSrc, 0, 0, g_previewW, g_previewH, SRCCOPY);
+                    StretchBlt(hdcBack, dx, dy, drawW, drawH, hdcSrc, 0, 0, g_previewW, g_previewH, SRCCOPY);
                     SelectObject(hdcSrc, oldSrc);
                     DeleteDC(hdcSrc);
+
+                    if (g_zoomPct > 100) {
+                        wchar_t zBuf[16] = {};
+                        wsprintfW(zBuf, L"%d%%", g_zoomPct);
+                        HGDIOBJ oldFont = SelectObject(hdcBack, g_hFont);
+                        RECT badge = { boxW - 52, 6, boxW - 6, 24 };
+                        SetBkMode(hdcBack, OPAQUE);
+                        SetBkColor(hdcBack, RGB(28, 28, 28));
+                        SetTextColor(hdcBack, RGB(240, 240, 240));
+                        DrawTextW(hdcBack, zBuf, -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        SelectObject(hdcBack, oldFont);
+                    }
                 }
 
                 BitBlt(hdc, 0, 0, boxW, boxH, hdcBack, 0, 0, SRCCOPY);
@@ -1330,6 +1442,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     InitCommonControlsEx(&icc);
 
     WNDCLASSEXW pwc = { sizeof(pwc) };
+    pwc.style = CS_DBLCLKS;
     pwc.lpfnWndProc = PreviewWndProc;
     pwc.hInstance = hInstance;
     pwc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -1362,6 +1475,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
+        if (msg.message == WM_MOUSEWHEEL && g_hPreview) {
+            POINT pt = { static_cast<short>(LOWORD(msg.lParam)), static_cast<short>(HIWORD(msg.lParam)) };
+            RECT prc = {};
+            GetWindowRect(g_hPreview, &prc);
+            if (PtInRect(&prc, pt)) {
+                SendMessageW(g_hPreview, WM_MOUSEWHEEL, msg.wParam, msg.lParam);
+                continue;
+            }
+        }
         if (HandleShortcutKey(hwnd, msg)) {
             continue;
         }
