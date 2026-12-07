@@ -31,6 +31,7 @@ struct PdfOptions {
     int marginPt = 0;
     int targetDpi = 96;
     bool uniformWidth = false;
+    bool pageNumbers = false;
 };
 
 // Converts imagePaths[0..imageCount-1] into a multi-page PDF at outPdfPath.

@@ -30,6 +30,7 @@ constexpr int IDC_PAGESIZE  = 110;
 constexpr int IDC_ORIENT    = 111;
 constexpr int IDC_MARGIN    = 112;
 constexpr int IDC_SCALE     = 113;
+constexpr int IDC_PAGENUM   = 114;
 
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 int g_pathCount = 0;
@@ -40,6 +41,7 @@ HWND g_hPageSize = nullptr;
 HWND g_hOrient = nullptr;
 HWND g_hMargin = nullptr;
 HWND g_hScale = nullptr;
+HWND g_hPageNum = nullptr;
 HWND g_hStatus = nullptr;
 HFONT g_hFont = nullptr;
 
@@ -134,9 +136,11 @@ int RunCli(int argc, wchar_t** argv) {
             if (ok && d >= 36 && d <= 1200) opts.targetDpi = d;
         } else if (TigleI2P::StrEqI(argv[i], L"--uniform-width") || TigleI2P::StrEqI(argv[i], L"/uniform")) {
             opts.uniformWidth = true;
+        } else if (TigleI2P::StrEqI(argv[i], L"--page-numbers") || TigleI2P::StrEqI(argv[i], L"-n") || TigleI2P::StrEqI(argv[i], L"/n")) {
+            opts.pageNumbers = true;
         } else if (TigleI2P::StrEqI(argv[i], L"-h") || TigleI2P::StrEqI(argv[i], L"/h") ||
                    TigleI2P::StrEqI(argv[i], L"--help") || TigleI2P::StrEqI(argv[i], L"/?")) {
-            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144] [-d 96|150|300] [--uniform-width]\r\n");
+            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144] [-d 96|150|300] [--uniform-width] [-n]\r\n");
             return 0;
         } else if (inputCount < kMaxImages) {
             inputs[inputCount++] = argv[i];
@@ -281,6 +285,8 @@ void OnExportPdf(HWND hwnd) {
     else if (scSel == 2) opts.targetDpi = 300;
     else if (scSel == 3) opts.uniformWidth = true;
 
+    opts.pageNumbers = (SendMessageW(g_hPageNum, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
     const wchar_t* ptrs[kMaxImages] = {};
     for (int i = 0; i < g_pathCount; ++i) {
         ptrs[i] = g_paths[i];
@@ -392,6 +398,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Match 1st W"));
             SendMessageW(g_hScale, CB_SETCURSEL, 0, 0);
 
+            g_hPageNum = CreateWindowExW(0, L"BUTTON", L"Page #", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                         S(404, dpi), S(224, dpi), S(100, dpi), S(22, dpi),
+                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAGENUM)), hInst, nullptr);
+
             HWND hExp = CreateWindowExW(0, L"BUTTON", L"Export PDF...", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
                                         S(404, dpi), S(250, dpi), S(100, dpi), S(30, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EXPORT)), hInst, nullptr);
@@ -402,7 +412,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
 
             HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hQLbl, g_hQuality,
-                             hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale, hExp, g_hStatus };
+                             hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hPageNum, hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
             }

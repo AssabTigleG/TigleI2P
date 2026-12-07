@@ -452,8 +452,8 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         return 0;
     }
 
-    // Reserve object slots: 1=Catalog, 2=Pages, then 3 objects per page (Page, Contents, Image), +1 for Info
-    const int maxObjects = 3 + imageCount * 3;
+    // Reserve object slots: 1=Catalog, 2=Pages, optional 3=Helvetica Font, then 3 objects per page, +1 Info
+    const int maxObjects = 4 + imageCount * 3;
     auto* offsets = static_cast<unsigned long long*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (maxObjects + 1) * sizeof(unsigned long long)));
     auto* pageIds = static_cast<int*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, imageCount * sizeof(int)));
     if (!offsets || !pageIds) {
@@ -468,7 +468,16 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
     w.hFile = hFile;
     w.WriteStr("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
+    int fontObj = 0;
     int nextObjId = 3;
+    if (opts.pageNumbers) {
+        fontObj = nextObjId++;
+        offsets[fontObj] = w.offset;
+        char fontBuf[128] = {};
+        wsprintfA(fontBuf, "%d 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n", fontObj);
+        w.WriteStr(fontBuf);
+    }
+
     int pagesWritten = 0;
     int firstWidthPt = 0;
 
@@ -579,15 +588,29 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
 
         // Page object
         offsets[pageObj] = w.offset;
-        wsprintfA(buf,
-                  "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
-                  "/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
-                  pageObj, pageW, pageH, imageObj, contentObj);
+        if (opts.pageNumbers && fontObj > 0) {
+            wsprintfA(buf,
+                      "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+                      "/Resources << /XObject << /Im0 %d 0 R >> /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
+                      pageObj, pageW, pageH, imageObj, fontObj, contentObj);
+        } else {
+            wsprintfA(buf,
+                      "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+                      "/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
+                      pageObj, pageW, pageH, imageObj, contentObj);
+        }
         w.WriteStr(buf);
 
         // Content stream object
-        char contentStream[128] = {};
-        wsprintfA(contentStream, "q\n%d 0 0 %d %d %d cm\n/Im0 Do\nQ\n", drawW, drawH, drawX, drawY);
+        char contentStream[256] = {};
+        if (opts.pageNumbers) {
+            int numX = (pageW > 64) ? (pageW - 52) : 6;
+            wsprintfA(contentStream,
+                      "q\n%d 0 0 %d %d %d cm\n/Im0 Do\nQ\nBT\n/F1 10 Tf\n0.35 0.35 0.35 rg\n%d 6 Td\n(%d / %d) Tj\nET\n",
+                      drawW, drawH, drawX, drawY, numX, pagesWritten, imageCount);
+        } else {
+            wsprintfA(contentStream, "q\n%d 0 0 %d %d %d cm\n/Im0 Do\nQ\n", drawW, drawH, drawX, drawY);
+        }
         DWORD contentLen = static_cast<DWORD>(StrLenA(contentStream));
 
         offsets[contentObj] = w.offset;
