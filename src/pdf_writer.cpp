@@ -55,7 +55,9 @@ struct GdiPlusApi {
     FnGdipDeleteGraphics deleteGraphics = nullptr;
     FnGdipDisposeImage disposeImage = nullptr;
     CLSID jpegClsid = {};
+    CLSID pngClsid = {};
     bool hasJpeg = false;
+    bool hasPng = false;
 };
 
 int GetEncoderClsid(const GdiPlusApi& api, const WCHAR* mime, CLSID* pClsid) {
@@ -121,6 +123,7 @@ bool InitGdiPlus(GdiPlusApi* api) {
     }
 
     api->hasJpeg = (GetEncoderClsid(*api, L"image/jpeg", &api->jpegClsid) >= 0);
+    api->hasPng  = (GetEncoderClsid(*api, L"image/png", &api->pngClsid) >= 0);
     return true;
 }
 
@@ -272,6 +275,94 @@ bool EncodeImageJpeg(const GdiPlusApi& api, Gdiplus::GpImage* img, ULONG quality
     return encoded;
 }
 
+bool EncodeImageLosslessFlate(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h, BYTE** outBuf, DWORD* outLen) {
+    if (!api.hasPng || !api.getPixelFormat || !api.createBitmap || !api.getGraphics ||
+        !api.drawImageRectI || !api.deleteGraphics) {
+        return false;
+    }
+
+    // Ensure 24bppRGB so GDI+ writes PNG colorType=2 (RGB), bitDepth=8, interlace=0
+    constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
+    Gdiplus::PixelFormat fmt = 0;
+    Gdiplus::GpImage* target = img;
+    Gdiplus::GpBitmap* converted = nullptr;
+    if (api.getPixelFormat(img, &fmt) != Gdiplus::Ok || fmt != kFormat24bppRGB) {
+        if (api.createBitmap(static_cast<INT>(w), static_cast<INT>(h), 0, kFormat24bppRGB, nullptr, &converted) != Gdiplus::Ok || !converted) {
+            return false;
+        }
+        Gdiplus::GpGraphics* gfx = nullptr;
+        if (api.getGraphics(converted, &gfx) != Gdiplus::Ok || !gfx) {
+            api.disposeImage(converted);
+            return false;
+        }
+        api.graphicsClear(gfx, 0xFFFFFFFF);
+        api.drawImageRectI(gfx, img, 0, 0, static_cast<INT>(w), static_cast<INT>(h));
+        api.deleteGraphics(gfx);
+        target = converted;
+    }
+
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
+        if (converted) api.disposeImage(converted);
+        return false;
+    }
+
+    bool ok = false;
+    if (api.saveToStream(target, stream, &api.pngClsid, nullptr) == Gdiplus::Ok) {
+        HGLOBAL hMem = nullptr;
+        if (SUCCEEDED(GetHGlobalFromStream(stream, &hMem)) && hMem) {
+            SIZE_T sz = GlobalSize(hMem);
+            const auto* png = static_cast<const BYTE*>(GlobalLock(hMem));
+            if (png && sz > 33 && png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G') {
+                // Verify IHDR: bitDepth==8 (offset 24), colorType==2 RGB (offset 25), interlace==0 (offset 28)
+                if (png[24] == 8 && png[25] == 2 && png[28] == 0) {
+                    auto readBE32 = [](const BYTE* p) -> DWORD {
+                        return (static_cast<DWORD>(p[0]) << 24) | (static_cast<DWORD>(p[1]) << 16) |
+                               (static_cast<DWORD>(p[2]) << 8)  | static_cast<DWORD>(p[3]);
+                    };
+                    // First pass: sum IDAT payload sizes
+                    DWORD totalIdat = 0;
+                    SIZE_T pos = 8;
+                    while (pos + 12 <= sz) {
+                        DWORD chunkLen = readBE32(png + pos);
+                        if (pos + 12 + chunkLen > sz) break;
+                        if (png[pos + 4] == 'I' && png[pos + 5] == 'D' &&
+                            png[pos + 6] == 'A' && png[pos + 7] == 'T') {
+                            totalIdat += chunkLen;
+                        }
+                        pos += 12 + chunkLen;
+                    }
+                    if (totalIdat > 0) {
+                        auto* idatBuf = static_cast<BYTE*>(HeapAlloc(GetProcessHeap(), 0, totalIdat));
+                        if (idatBuf) {
+                            DWORD dstOff = 0;
+                            pos = 8;
+                            while (pos + 12 <= sz) {
+                                DWORD chunkLen = readBE32(png + pos);
+                                if (pos + 12 + chunkLen > sz) break;
+                                if (png[pos + 4] == 'I' && png[pos + 5] == 'D' &&
+                                    png[pos + 6] == 'A' && png[pos + 7] == 'T') {
+                                    memcpy(idatBuf + dstOff, png + pos + 8, chunkLen);
+                                    dstOff += chunkLen;
+                                }
+                                pos += 12 + chunkLen;
+                            }
+                            *outBuf = idatBuf;
+                            *outLen = totalIdat;
+                            ok = true;
+                        }
+                    }
+                }
+            }
+            if (png) GlobalUnlock(hMem);
+        }
+    }
+
+    stream->Release();
+    if (converted) api.disposeImage(converted);
+    return ok;
+}
+
 bool ExtractRawRgb24(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h, BYTE** outBuf, DWORD* outLen) {
     if (w == 0 || h == 0) return false;
     unsigned long long total = static_cast<unsigned long long>(w) * h * 3ULL;
@@ -359,10 +450,13 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         BYTE* imgBytes = nullptr;
         DWORD imgLen = 0;
         bool isJpeg = false;
+        bool isFlate = false;
 
         if (imgW > 0 && imgH > 0) {
             if (quality == QualityMode::LosslessRgb) {
-                if (!ExtractRawRgb24(api, img, imgW, imgH, &imgBytes, &imgLen)) {
+                if (EncodeImageLosslessFlate(api, img, imgW, imgH, &imgBytes, &imgLen)) {
+                    isFlate = true;
+                } else if (!ExtractRawRgb24(api, img, imgW, imgH, &imgBytes, &imgLen)) {
                     isJpeg = EncodeImageJpeg(api, img, 100, &imgBytes, &imgLen);
                 }
             } else {
@@ -409,10 +503,19 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
 
         // Image XObject
         offsets[imageObj] = w.offset;
-        wsprintfA(buf,
-                  "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %u /Height %u "
-                  "/ColorSpace /DeviceRGB /BitsPerComponent 8 %s/Length %lu >>\nstream\n",
-                  imageObj, imgW, imgH, isJpeg ? "/Filter /DCTDecode " : "", imgLen);
+        if (isFlate) {
+            wsprintfA(buf,
+                      "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %u /Height %u "
+                      "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
+                      "/DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns %u >> "
+                      "/Length %lu >>\nstream\n",
+                      imageObj, imgW, imgH, imgW, imgLen);
+        } else {
+            wsprintfA(buf,
+                      "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %u /Height %u "
+                      "/ColorSpace /DeviceRGB /BitsPerComponent 8 %s/Length %lu >>\nstream\n",
+                      imageObj, imgW, imgH, isJpeg ? "/Filter /DCTDecode " : "", imgLen);
+        }
         w.WriteStr(buf);
         w.WriteRaw(imgBytes, imgLen);
         w.WriteStr("\nendstream\nendobj\n");
