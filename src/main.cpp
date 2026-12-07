@@ -701,6 +701,34 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
+bool HandleShortcutKey(HWND hwnd, const MSG& msg) {
+    if (msg.message == WM_KEYDOWN) {
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        if (msg.wParam == VK_DELETE) {
+            SendMessageW(hwnd, WM_COMMAND, IDC_REMOVE, 0);
+            return true;
+        }
+        if (ctrl && msg.wParam == 'O') {
+            SendMessageW(hwnd, WM_COMMAND, IDC_ADD, 0);
+            return true;
+        }
+        if (ctrl && msg.wParam == 'S') {
+            SendMessageW(hwnd, WM_COMMAND, IDC_EXPORT, 0);
+            return true;
+        }
+    } else if (msg.message == WM_SYSKEYDOWN) {
+        if (msg.wParam == VK_UP) {
+            SendMessageW(hwnd, WM_COMMAND, IDC_UP, 0);
+            return true;
+        }
+        if (msg.wParam == VK_DOWN) {
+            SendMessageW(hwnd, WM_COMMAND, IDC_DOWN, 0);
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
@@ -741,6 +769,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
+        if (HandleShortcutKey(hwnd, msg)) {
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
