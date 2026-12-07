@@ -31,8 +31,10 @@ constexpr int IDC_ORIENT    = 111;
 constexpr int IDC_MARGIN    = 112;
 constexpr int IDC_SCALE     = 113;
 constexpr int IDC_PAGENUM   = 114;
+constexpr int IDC_SPLIT     = 115;
 
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
+const wchar_t* g_exportPtrs[kMaxImages] = {};
 int g_pathCount = 0;
 
 HWND g_hList = nullptr;
@@ -42,6 +44,7 @@ HWND g_hOrient = nullptr;
 HWND g_hMargin = nullptr;
 HWND g_hScale = nullptr;
 HWND g_hPageNum = nullptr;
+HWND g_hSplit = nullptr;
 HWND g_hStatus = nullptr;
 HFONT g_hFont = nullptr;
 
@@ -104,6 +107,7 @@ int RunCli(int argc, wchar_t** argv) {
     const wchar_t* inputs[kMaxImages] = {};
     int inputCount = 0;
     const wchar_t* outPdf = nullptr;
+    bool splitMode = false;
     TigleI2P::PdfOptions opts;
 
     for (int i = 1; i < argc; ++i) {
@@ -138,9 +142,11 @@ int RunCli(int argc, wchar_t** argv) {
             opts.uniformWidth = true;
         } else if (TigleI2P::StrEqI(argv[i], L"--page-numbers") || TigleI2P::StrEqI(argv[i], L"-n") || TigleI2P::StrEqI(argv[i], L"/n")) {
             opts.pageNumbers = true;
+        } else if (TigleI2P::StrEqI(argv[i], L"--split") || TigleI2P::StrEqI(argv[i], L"/split")) {
+            splitMode = true;
         } else if (TigleI2P::StrEqI(argv[i], L"-h") || TigleI2P::StrEqI(argv[i], L"/h") ||
                    TigleI2P::StrEqI(argv[i], L"--help") || TigleI2P::StrEqI(argv[i], L"/?")) {
-            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144] [-d 96|150|300] [--uniform-width] [-n]\r\n");
+            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144] [-d 96|150|300] [--uniform-width] [-n] [--split]\r\n");
             return 0;
         } else if (inputCount < kMaxImages) {
             inputs[inputCount++] = argv[i];
@@ -150,6 +156,25 @@ int RunCli(int argc, wchar_t** argv) {
     if (inputCount == 0) {
         WriteStdout(L"No input images specified.\r\n");
         return 1;
+    }
+
+    if (splitMode) {
+        int okCount = 0;
+        for (int i = 0; i < inputCount; ++i) {
+            wchar_t singleOut[MAX_PATH] = {};
+            MakeDefaultPdfPath(inputs[i], singleOut, MAX_PATH);
+            if (TigleI2P::BuildPdfFromImages(&inputs[i], 1, singleOut, opts) > 0) {
+                ++okCount;
+            }
+        }
+        if (okCount == 0) {
+            WriteStdout(L"Failed to create PDFs.\r\n");
+            return 1;
+        }
+        wchar_t msg[128] = {};
+        wsprintfW(msg, L"Created %d individual PDF%s\r\n", okCount, (okCount == 1) ? L"" : L"s");
+        WriteStdout(msg);
+        return 0;
     }
 
     wchar_t defaultOut[MAX_PATH] = {};
@@ -237,9 +262,63 @@ void SwapPaths(int a, int b) {
     TigleI2P::StrCopy(g_paths[b], MAX_PATH, tmp);
 }
 
+void ReadGuiOptions(TigleI2P::PdfOptions* opts) {
+    int sel = static_cast<int>(SendMessageW(g_hQuality, CB_GETCURSEL, 0, 0));
+    static const TigleI2P::QualityMode kModes[] = {
+        TigleI2P::QualityMode::Jpeg85,
+        TigleI2P::QualityMode::Jpeg100,
+        TigleI2P::QualityMode::Jpeg75,
+        TigleI2P::QualityMode::Jpeg50,
+        TigleI2P::QualityMode::LosslessRgb,
+        TigleI2P::QualityMode::JpegPassthrough
+    };
+    opts->quality = (sel >= 0 && sel < 6) ? kModes[sel] : TigleI2P::QualityMode::Jpeg85;
+
+    int psSel = static_cast<int>(SendMessageW(g_hPageSize, CB_GETCURSEL, 0, 0));
+    opts->pageSize = (psSel == 1) ? TigleI2P::PageSizePreset::A4 :
+                     (psSel == 2) ? TigleI2P::PageSizePreset::Letter : TigleI2P::PageSizePreset::FitImage;
+
+    int orSel = static_cast<int>(SendMessageW(g_hOrient, CB_GETCURSEL, 0, 0));
+    opts->orientation = (orSel == 1) ? TigleI2P::OrientationMode::Portrait :
+                        (orSel == 2) ? TigleI2P::OrientationMode::Landscape : TigleI2P::OrientationMode::Auto;
+
+    int mgSel = static_cast<int>(SendMessageW(g_hMargin, CB_GETCURSEL, 0, 0));
+    static const int kMargins[] = { 0, 10, 20, 36 };
+    opts->marginPt = (mgSel >= 0 && mgSel < 4) ? kMargins[mgSel] : 0;
+
+    int scSel = static_cast<int>(SendMessageW(g_hScale, CB_GETCURSEL, 0, 0));
+    if (scSel == 1) opts->targetDpi = 150;
+    else if (scSel == 2) opts->targetDpi = 300;
+    else if (scSel == 3) opts->uniformWidth = true;
+
+    opts->pageNumbers = (SendMessageW(g_hPageNum, BM_GETCHECK, 0, 0) == BST_CHECKED);
+}
+
 void OnExportPdf(HWND hwnd) {
     if (g_pathCount == 0) {
         MessageBoxW(hwnd, L"Add at least one image first.", L"TigleI2P", MB_ICONINFORMATION | MB_OK);
+        return;
+    }
+
+    TigleI2P::PdfOptions opts;
+    ReadGuiOptions(&opts);
+
+    opts.pageNumbers = (SendMessageW(g_hPageNum, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    bool splitMode = (SendMessageW(g_hSplit, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+    if (splitMode) {
+        int okCount = 0;
+        for (int i = 0; i < g_pathCount; ++i) {
+            const wchar_t* single = g_paths[i];
+            wchar_t singleOut[MAX_PATH] = {};
+            MakeDefaultPdfPath(single, singleOut, MAX_PATH);
+            if (TigleI2P::BuildPdfFromImages(&single, 1, singleOut, opts) > 0) {
+                ++okCount;
+            }
+        }
+        wchar_t msg[128] = {};
+        wsprintfW(msg, L"Exported %d individual PDF%s", okCount, (okCount == 1) ? L"" : L"s");
+        SetWindowTextW(g_hStatus, msg);
         return;
     }
 
@@ -256,43 +335,11 @@ void OnExportPdf(HWND hwnd) {
 
     if (!GetSaveFileNameW(&sfn)) return;
 
-    int sel = static_cast<int>(SendMessageW(g_hQuality, CB_GETCURSEL, 0, 0));
-    static const TigleI2P::QualityMode kModes[] = {
-        TigleI2P::QualityMode::Jpeg85,
-        TigleI2P::QualityMode::Jpeg100,
-        TigleI2P::QualityMode::Jpeg75,
-        TigleI2P::QualityMode::Jpeg50,
-        TigleI2P::QualityMode::LosslessRgb,
-        TigleI2P::QualityMode::JpegPassthrough
-    };
-    TigleI2P::PdfOptions opts;
-    opts.quality = (sel >= 0 && sel < 6) ? kModes[sel] : TigleI2P::QualityMode::Jpeg85;
-
-    int psSel = static_cast<int>(SendMessageW(g_hPageSize, CB_GETCURSEL, 0, 0));
-    opts.pageSize = (psSel == 1) ? TigleI2P::PageSizePreset::A4 :
-                    (psSel == 2) ? TigleI2P::PageSizePreset::Letter : TigleI2P::PageSizePreset::FitImage;
-
-    int orSel = static_cast<int>(SendMessageW(g_hOrient, CB_GETCURSEL, 0, 0));
-    opts.orientation = (orSel == 1) ? TigleI2P::OrientationMode::Portrait :
-                       (orSel == 2) ? TigleI2P::OrientationMode::Landscape : TigleI2P::OrientationMode::Auto;
-
-    int mgSel = static_cast<int>(SendMessageW(g_hMargin, CB_GETCURSEL, 0, 0));
-    static const int kMargins[] = { 0, 10, 20, 36 };
-    opts.marginPt = (mgSel >= 0 && mgSel < 4) ? kMargins[mgSel] : 0;
-
-    int scSel = static_cast<int>(SendMessageW(g_hScale, CB_GETCURSEL, 0, 0));
-    if (scSel == 1) opts.targetDpi = 150;
-    else if (scSel == 2) opts.targetDpi = 300;
-    else if (scSel == 3) opts.uniformWidth = true;
-
-    opts.pageNumbers = (SendMessageW(g_hPageNum, BM_GETCHECK, 0, 0) == BST_CHECKED);
-
-    const wchar_t* ptrs[kMaxImages] = {};
     for (int i = 0; i < g_pathCount; ++i) {
-        ptrs[i] = g_paths[i];
+        g_exportPtrs[i] = g_paths[i];
     }
 
-    int pages = TigleI2P::BuildPdfFromImages(ptrs, g_pathCount, outPath, opts);
+    int pages = TigleI2P::BuildPdfFromImages(g_exportPtrs, g_pathCount, outPath, opts);
     if (pages > 0) {
         wchar_t msg[384] = {};
         const wchar_t* base = TigleI2P::StrFindLast(outPath, L'\\');
@@ -399,8 +446,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hScale, CB_SETCURSEL, 0, 0);
 
             g_hPageNum = CreateWindowExW(0, L"BUTTON", L"Page #", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                         S(404, dpi), S(224, dpi), S(100, dpi), S(22, dpi),
+                                         S(404, dpi), S(224, dpi), S(52, dpi), S(22, dpi),
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAGENUM)), hInst, nullptr);
+            g_hSplit = CreateWindowExW(0, L"BUTTON", L"Split", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                       S(458, dpi), S(224, dpi), S(50, dpi), S(22, dpi),
+                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SPLIT)), hInst, nullptr);
 
             HWND hExp = CreateWindowExW(0, L"BUTTON", L"Export PDF...", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
                                         S(404, dpi), S(250, dpi), S(100, dpi), S(30, dpi),
@@ -412,7 +462,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
 
             HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hQLbl, g_hQuality,
-                             hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hPageNum, hExp, g_hStatus };
+                             hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hPageNum, g_hSplit, hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
             }
