@@ -166,6 +166,72 @@ void UpdateQualitySliderState() {
     SetWindowTextW(g_hQualVal, buf);
 }
 
+int ExtractFirstInt(const wchar_t* s) {
+    if (!s) return 0;
+    while (*s && (*s < L'0' || *s > L'9')) ++s;
+    if (!*s) return 0;
+    int v = 0;
+    while (*s >= L'0' && *s <= L'9') {
+        if (v > 100000) break;
+        v = v * 10 + (*s - L'0');
+        ++s;
+    }
+    return v;
+}
+
+int ReadMaxDimComboValue(HWND hCb) {
+    wchar_t buf[64] = {};
+    GetWindowTextW(hCb, buf, 64);
+    int v = ExtractFirstInt(buf);
+    if (v <= 0) return 0;
+    if (v < 100) v = 100;
+    if (v > 8000) v = 8000;
+    return v;
+}
+
+int ReadTargetMbComboValue(HWND hCb) {
+    wchar_t buf[64] = {};
+    GetWindowTextW(hCb, buf, 64);
+    int v = ExtractFirstInt(buf);
+    if (v <= 0) return 0;
+    if (v > 2000) v = 2000;
+    return v;
+}
+
+void ApplyMaxDimToCombo(HWND hCb, int px) {
+    if (px <= 0) {
+        SendMessageW(hCb, CB_SETCURSEL, 0, 0);
+        return;
+    }
+    static const int kPresets[] = { 0, 2560, 1920, 1600, 1280, 1024, 800, 640 };
+    for (int i = 1; i < 8; ++i) {
+        if (kPresets[i] == px) {
+            SendMessageW(hCb, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+            return;
+        }
+    }
+    wchar_t buf[32] = {};
+    wsprintfW(buf, L"%d px", px);
+    SetWindowTextW(hCb, buf);
+}
+
+void ApplyTargetMbToCombo(HWND hCb, int mb) {
+    if (mb <= 0) {
+        SendMessageW(hCb, CB_SETCURSEL, 0, 0);
+        return;
+    }
+    static const int kPresets[] = { 0, 1, 2, 5, 10, 15, 20, 50 };
+    for (int i = 1; i < 8; ++i) {
+        if (kPresets[i] == mb) {
+            SendMessageW(hCb, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+            return;
+        }
+    }
+    wchar_t buf[32] = {};
+    wsprintfW(buf, L"%d MB", mb);
+    SetWindowTextW(hCb, buf);
+}
+
 void LoadUiSettings() {
     wchar_t ini[MAX_PATH] = {};
     if (!GetIniPath(ini, MAX_PATH) || GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return;
@@ -180,8 +246,22 @@ void LoadUiSettings() {
     setCombo(g_hOrient,   L"Orientation", 0);
     setCombo(g_hMargin,   L"Margin",      0);
     setCombo(g_hScale,    L"Scale",       0);
-    setCombo(g_hMaxDim,   L"MaxDim",      0);
-    setCombo(g_hTargetMb, L"TargetMb",    0);
+
+    int mdPx = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"MaxDimPx", -1, ini));
+    if (mdPx < 0) {
+        int oldMd = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"MaxDim", 0, ini));
+        static const int kOldMaxDims[] = { 0, 1920, 1600, 1280, 1024 };
+        mdPx = (oldMd >= 0 && oldMd < 5) ? kOldMaxDims[oldMd] : 0;
+    }
+    ApplyMaxDimToCombo(g_hMaxDim, mdPx);
+
+    int tmMb = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"TargetMbVal", -1, ini));
+    if (tmMb < 0) {
+        int oldTm = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"TargetMb", 0, ini));
+        static const int kOldTargets[] = { 0, 2, 5, 10, 20 };
+        tmMb = (oldTm >= 0 && oldTm < 5) ? kOldTargets[oldTm] : 0;
+    }
+    ApplyTargetMbToCombo(g_hTargetMb, tmMb);
 
     int jq = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"JpegQuality", 85, ini));
     if (jq < 1) jq = 1;
@@ -211,8 +291,8 @@ void SaveUiSettings() {
     saveInt(L"Orientation", static_cast<int>(SendMessageW(g_hOrient,   CB_GETCURSEL, 0, 0)));
     saveInt(L"Margin",      static_cast<int>(SendMessageW(g_hMargin,   CB_GETCURSEL, 0, 0)));
     saveInt(L"Scale",       static_cast<int>(SendMessageW(g_hScale,    CB_GETCURSEL, 0, 0)));
-    saveInt(L"MaxDim",      static_cast<int>(SendMessageW(g_hMaxDim,   CB_GETCURSEL, 0, 0)));
-    saveInt(L"TargetMb",    static_cast<int>(SendMessageW(g_hTargetMb, CB_GETCURSEL, 0, 0)));
+    saveInt(L"MaxDimPx",    ReadMaxDimComboValue(g_hMaxDim));
+    saveInt(L"TargetMbVal", ReadTargetMbComboValue(g_hTargetMb));
     saveInt(L"PageNum",     (SendMessageW(g_hPageNum,   BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
     saveInt(L"Split",       (SendMessageW(g_hSplit,     BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
     saveInt(L"OpenAfter",   (SendMessageW(g_hOpenAfter, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
@@ -253,13 +333,21 @@ void ReadIniPdfOptions(TigleI2P::PdfOptions* opts, bool* openAfter) {
     else if (sc == 2) opts->targetDpi = 300;
     else if (sc == 3) opts->uniformWidth = true;
 
-    int md = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"MaxDim", 0, ini));
-    static const int kMaxDims[] = { 0, 1920, 1600, 1280, 1024 };
-    opts->maxDimPx = (md >= 0 && md < 5) ? kMaxDims[md] : 0;
+    int mdPx = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"MaxDimPx", -1, ini));
+    if (mdPx < 0) {
+        int md = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"MaxDim", 0, ini));
+        static const int kMaxDims[] = { 0, 1920, 1600, 1280, 1024 };
+        mdPx = (md >= 0 && md < 5) ? kMaxDims[md] : 0;
+    }
+    opts->maxDimPx = mdPx;
 
-    int tm = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"TargetMb", 0, ini));
-    static const int kTargets[] = { 0, 2, 5, 10, 20 };
-    opts->targetSizeMb = (tm >= 0 && tm < 5) ? kTargets[tm] : 0;
+    int tmMb = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"TargetMbVal", -1, ini));
+    if (tmMb < 0) {
+        int tm = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"TargetMb", 0, ini));
+        static const int kTargets[] = { 0, 2, 5, 10, 20 };
+        tmMb = (tm >= 0 && tm < 5) ? kTargets[tm] : 0;
+    }
+    opts->targetSizeMb = tmMb;
 
     opts->pageNumbers = (GetPrivateProfileIntW(L"TigleI2P", L"PageNum", 0, ini) != 0);
     if (openAfter) *openAfter = (GetPrivateProfileIntW(L"TigleI2P", L"OpenAfter", 0, ini) != 0);
@@ -1159,13 +1247,8 @@ void ReadGuiOptions(TigleI2P::PdfOptions* opts) {
     else if (scSel == 2) opts->targetDpi = 300;
     else if (scSel == 3) opts->uniformWidth = true;
 
-    int mdSel = static_cast<int>(SendMessageW(g_hMaxDim, CB_GETCURSEL, 0, 0));
-    static const int kMaxDims[] = { 0, 1920, 1600, 1280, 1024 };
-    opts->maxDimPx = (mdSel >= 0 && mdSel < 5) ? kMaxDims[mdSel] : 0;
-
-    int tmSel = static_cast<int>(SendMessageW(g_hTargetMb, CB_GETCURSEL, 0, 0));
-    static const int kTargets[] = { 0, 2, 5, 10, 20 };
-    opts->targetSizeMb = (tmSel >= 0 && tmSel < 5) ? kTargets[tmSel] : 0;
+    opts->maxDimPx = ReadMaxDimComboValue(g_hMaxDim);
+    opts->targetSizeMb = ReadTargetMbComboValue(g_hTargetMb);
 
     opts->pageNumbers = (SendMessageW(g_hPageNum, BM_GETCHECK, 0, 0) == BST_CHECKED);
 }
@@ -1482,25 +1565,31 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hScale, CB_SETCURSEL, 0, 0);
 
             g_hMaxDim = CreateWindowExW(0, L"COMBOBOX", nullptr,
-                                        WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                        WS_CHILD | WS_VISIBLE | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL,
                                         0, 0, 10, 10,
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_MAXDIM)), hInst, nullptr);
             SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: Original"));
+            SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: 2560 px"));
             SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: 1920 px"));
             SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: 1600 px"));
             SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: 1280 px"));
             SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: 1024 px"));
+            SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: 800 px"));
+            SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: 640 px"));
             SendMessageW(g_hMaxDim, CB_SETCURSEL, 0, 0);
 
             g_hTargetMb = CreateWindowExW(0, L"COMBOBOX", nullptr,
-                                          WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                          WS_CHILD | WS_VISIBLE | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL,
                                           0, 0, 10, 10,
                                           hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TARGETMB)), hInst, nullptr);
             SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: Off"));
+            SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 1 MB"));
             SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 2 MB"));
             SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 5 MB"));
             SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 10 MB"));
+            SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 15 MB"));
             SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 20 MB"));
+            SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 50 MB"));
             SendMessageW(g_hTargetMb, CB_SETCURSEL, 0, 0);
 
             g_hOpenAfter = CreateWindowExW(0, L"BUTTON", L"Open After", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
@@ -1725,7 +1814,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             break;
         }
 
-        case WM_CTLCOLORLISTBOX: {
+        case WM_CTLCOLORLISTBOX:
+        case WM_CTLCOLOREDIT: {
             if (g_darkMode && g_hDarkCtrlBrush) {
                 HDC hdc = reinterpret_cast<HDC>(wParam);
                 SetTextColor(hdc, RGB(240, 240, 240));
