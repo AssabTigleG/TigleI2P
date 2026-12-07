@@ -216,15 +216,74 @@ void UpdateStatusCount() {
     SetWindowTextW(g_hStatus, buf);
 }
 
+int g_selItems[kMaxImages] = {};
+void SwapPaths(int a, int b);
+
 void RefreshListBox(int selectIdx) {
     SendMessageW(g_hList, LB_RESETCONTENT, 0, 0);
     for (int i = 0; i < g_pathCount; ++i) {
         SendMessageW(g_hList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g_paths[i]));
     }
     if (selectIdx >= 0 && selectIdx < g_pathCount) {
-        SendMessageW(g_hList, LB_SETCURSEL, static_cast<WPARAM>(selectIdx), 0);
+        SendMessageW(g_hList, LB_SETSEL, TRUE, static_cast<LPARAM>(selectIdx));
     }
     UpdateStatusCount();
+}
+
+void MoveSelectedUp() {
+    int count = static_cast<int>(SendMessageW(g_hList, LB_GETSELCOUNT, 0, 0));
+    if (count <= 0 || count > kMaxImages) return;
+    SendMessageW(g_hList, LB_GETSELITEMS, static_cast<WPARAM>(count), reinterpret_cast<LPARAM>(g_selItems));
+    if (g_selItems[0] <= 0) return;
+
+    for (int i = 0; i < count; ++i) {
+        int idx = g_selItems[i];
+        SwapPaths(idx, idx - 1);
+        g_selItems[i] = idx - 1;
+    }
+    RefreshListBox(-1);
+    for (int i = 0; i < count; ++i) {
+        SendMessageW(g_hList, LB_SETSEL, TRUE, static_cast<LPARAM>(g_selItems[i]));
+    }
+}
+
+void MoveSelectedDown() {
+    int count = static_cast<int>(SendMessageW(g_hList, LB_GETSELCOUNT, 0, 0));
+    if (count <= 0 || count > kMaxImages) return;
+    SendMessageW(g_hList, LB_GETSELITEMS, static_cast<WPARAM>(count), reinterpret_cast<LPARAM>(g_selItems));
+    if (g_selItems[count - 1] >= g_pathCount - 1) return;
+
+    for (int i = count - 1; i >= 0; --i) {
+        int idx = g_selItems[i];
+        SwapPaths(idx, idx + 1);
+        g_selItems[i] = idx + 1;
+    }
+    RefreshListBox(-1);
+    for (int i = 0; i < count; ++i) {
+        SendMessageW(g_hList, LB_SETSEL, TRUE, static_cast<LPARAM>(g_selItems[i]));
+    }
+}
+
+void RemoveSelected() {
+    int count = static_cast<int>(SendMessageW(g_hList, LB_GETSELCOUNT, 0, 0));
+    if (count <= 0 || count > kMaxImages) return;
+    SendMessageW(g_hList, LB_GETSELITEMS, static_cast<WPARAM>(count), reinterpret_cast<LPARAM>(g_selItems));
+
+    int firstSel = g_selItems[0];
+    int writeIdx = 0;
+    int selCursor = 0;
+    for (int readIdx = 0; readIdx < g_pathCount; ++readIdx) {
+        if (selCursor < count && g_selItems[selCursor] == readIdx) {
+            ++selCursor;
+        } else {
+            if (writeIdx != readIdx) {
+                TigleI2P::StrCopy(g_paths[writeIdx], MAX_PATH, g_paths[readIdx]);
+            }
+            ++writeIdx;
+        }
+    }
+    g_pathCount = writeIdx;
+    RefreshListBox((firstSel < g_pathCount) ? firstSel : (g_pathCount - 1));
 }
 
 void AddImagePath(const wchar_t* path) {
@@ -451,7 +510,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
             HINSTANCE hInst = GetModuleHandleW(nullptr);
             g_hList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr,
-                                      WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                                      WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY | LBS_EXTENDEDSEL | LBS_NOINTEGRALHEIGHT,
                                       S(12, dpi), S(12, dpi), S(380, dpi), S(268, dpi),
                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LIST)), hInst, nullptr);
 
@@ -591,32 +650,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
         case WM_COMMAND: {
             int id = LOWORD(wParam);
-            int sel = static_cast<int>(SendMessageW(g_hList, LB_GETCURSEL, 0, 0));
 
             switch (id) {
                 case IDC_ADD:
                     OnAddImages(hwnd);
                     break;
                 case IDC_UP:
-                    if (sel > 0 && sel < g_pathCount) {
-                        SwapPaths(sel, sel - 1);
-                        RefreshListBox(sel - 1);
-                    }
+                    MoveSelectedUp();
                     break;
                 case IDC_DOWN:
-                    if (sel >= 0 && sel + 1 < g_pathCount) {
-                        SwapPaths(sel, sel + 1);
-                        RefreshListBox(sel + 1);
-                    }
+                    MoveSelectedDown();
                     break;
                 case IDC_REMOVE:
-                    if (sel >= 0 && sel < g_pathCount) {
-                        for (int i = sel; i + 1 < g_pathCount; ++i) {
-                            TigleI2P::StrCopy(g_paths[i], MAX_PATH, g_paths[i + 1]);
-                        }
-                        --g_pathCount;
-                        RefreshListBox((sel < g_pathCount) ? sel : (g_pathCount - 1));
-                    }
+                    RemoveSelected();
                     break;
                 case IDC_CLEAR:
                     g_pathCount = 0;
