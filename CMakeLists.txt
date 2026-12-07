@@ -23,6 +23,8 @@ target_link_libraries(TigleI2P PRIVATE
     comdlg32
     ole32
     shlwapi
+    dwmapi
+    advapi32
 )
 
 if(MSVC)

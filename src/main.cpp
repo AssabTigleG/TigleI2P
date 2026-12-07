@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 
@@ -13,6 +14,8 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace {
 
@@ -55,7 +58,25 @@ struct ExportTask {
 };
 
 bool g_exporting = false;
+bool g_darkMode = false;
+HBRUSH g_hDarkBgBrush = nullptr;
+HBRUSH g_hDarkCtrlBrush = nullptr;
 wchar_t g_lastDir[MAX_PATH] = {};
+
+bool IsSystemDarkMode() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                      0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD val = 1, size = sizeof(val), type = 0;
+    bool light = (RegQueryValueExW(hKey, L"AppsUseLightTheme", nullptr, &type,
+                                   reinterpret_cast<BYTE*>(&val), &size) == ERROR_SUCCESS &&
+                  type == REG_DWORD && val == 1);
+    RegCloseKey(hKey);
+    return !light;
+}
 
 bool GetIniPath(wchar_t* outPath, size_t outCount) {
     DWORD len = GetModuleFileNameW(nullptr, outPath, static_cast<DWORD>(outCount));
@@ -334,7 +355,8 @@ void UpdatePreview() {
         RECT prc = {};
         GetClientRect(g_hPreview, &prc);
         if (prc.right > 4 && prc.bottom > 4) {
-            g_hPreviewBmp = TigleI2P::CreateThumbnailBitmap(g_paths[sel], prc.right, prc.bottom, GetSysColor(COLOR_WINDOW));
+            COLORREF bg = g_darkMode ? RGB(45, 45, 45) : GetSysColor(COLOR_WINDOW);
+            g_hPreviewBmp = TigleI2P::CreateThumbnailBitmap(g_paths[sel], prc.right, prc.bottom, bg);
             SendMessageW(g_hPreview, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(g_hPreviewBmp));
         }
     }
@@ -711,6 +733,14 @@ void LayoutControls(HWND hwnd) {
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
         case WM_CREATE: {
+            g_darkMode = IsSystemDarkMode();
+            if (g_darkMode) {
+                BOOL dark = TRUE;
+                DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+                g_hDarkBgBrush = CreateSolidBrush(RGB(32, 32, 32));
+                g_hDarkCtrlBrush = CreateSolidBrush(RGB(45, 45, 45));
+            }
+
             int dpi = static_cast<int>(GetDpiForWindow(hwnd));
             if (dpi <= 0) dpi = 96;
 
@@ -964,8 +994,47 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
 
+        case WM_ERASEBKGND: {
+            if (g_darkMode && g_hDarkBgBrush) {
+                RECT rc = {};
+                GetClientRect(hwnd, &rc);
+                FillRect(reinterpret_cast<HDC>(wParam), &rc, g_hDarkBgBrush);
+                return 1;
+            }
+            break;
+        }
+
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN: {
+            if (g_darkMode && g_hDarkBgBrush) {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(hdc, RGB(240, 240, 240));
+                SetBkColor(hdc, RGB(32, 32, 32));
+                return reinterpret_cast<LRESULT>(g_hDarkBgBrush);
+            }
+            break;
+        }
+
+        case WM_CTLCOLORLISTBOX: {
+            if (g_darkMode && g_hDarkCtrlBrush) {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(hdc, RGB(240, 240, 240));
+                SetBkColor(hdc, RGB(45, 45, 45));
+                return reinterpret_cast<LRESULT>(g_hDarkCtrlBrush);
+            }
+            break;
+        }
+
         case WM_DESTROY: {
             SaveUiSettings();
+            if (g_hDarkBgBrush) {
+                DeleteObject(g_hDarkBgBrush);
+                g_hDarkBgBrush = nullptr;
+            }
+            if (g_hDarkCtrlBrush) {
+                DeleteObject(g_hDarkCtrlBrush);
+                g_hDarkCtrlBrush = nullptr;
+            }
             if (g_hPreviewBmp) {
                 DeleteObject(g_hPreviewBmp);
                 g_hPreviewBmp = nullptr;
