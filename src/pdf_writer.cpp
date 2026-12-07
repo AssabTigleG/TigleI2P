@@ -444,7 +444,8 @@ bool ExtractRawRgb24(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT 
 int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
                        const wchar_t* outPdfPath, const PdfOptions& opts) {
     if (!imagePaths || imageCount <= 0 || !outPdfPath) return 0;
-    const QualityMode quality = opts.quality;
+    const CompressionMode comp = opts.compression;
+    const ULONG jpegQ = static_cast<ULONG>((opts.jpegQuality < 1) ? 1 : ((opts.jpegQuality > 100) ? 100 : opts.jpegQuality));
 
     GdiPlusApi api;
     if (!InitGdiPlus(&api)) return 0;
@@ -511,21 +512,20 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         bool isFlate = false;
 
         constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
-        if (imgW > 0 && imgH > 0 && quality == QualityMode::JpegPassthrough &&
+        if (imgW > 0 && imgH > 0 && comp == CompressionMode::JpegPassthrough &&
             orient == 1 && origFmt == kFormat24bppRGB &&
             ReadRawJpegBytes(imagePaths[i], &imgBytes, &imgLen)) {
             isJpeg = true;
         } else if (imgW > 0 && imgH > 0) {
             img = CompositeWhiteIfAlpha(api, img, imgW, imgH);
-            if (quality == QualityMode::LosslessRgb) {
+            if (comp == CompressionMode::LosslessFlate) {
                 if (EncodeImageLosslessFlate(api, img, imgW, imgH, &imgBytes, &imgLen)) {
                     isFlate = true;
                 } else if (!ExtractRawRgb24(api, img, imgW, imgH, &imgBytes, &imgLen)) {
                     isJpeg = EncodeImageJpeg(api, img, 100, &imgBytes, &imgLen);
                 }
             } else {
-                ULONG q = (quality == QualityMode::JpegPassthrough) ? 85UL : static_cast<ULONG>(quality);
-                isJpeg = EncodeImageJpeg(api, img, q, &imgBytes, &imgLen);
+                isJpeg = EncodeImageJpeg(api, img, jpegQ, &imgBytes, &imgLen);
             }
         }
 

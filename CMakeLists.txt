@@ -19,12 +19,14 @@ target_link_libraries(TigleI2P PRIVATE
     kernel32
     user32
     gdi32
+    comctl32
     shell32
     comdlg32
     ole32
     shlwapi
     dwmapi
     advapi32
+    uxtheme
 )
 
 if(MSVC)

@@ -3,13 +3,10 @@
 
 namespace TigleI2P {
 
-enum class QualityMode {
-    Jpeg50 = 50,
-    Jpeg75 = 75,
-    Jpeg85 = 85,
-    Jpeg100 = 100,
-    LosslessRgb = 0,
-    JpegPassthrough = 1
+enum class CompressionMode {
+    Jpeg = 0,
+    LosslessFlate = 1,
+    JpegPassthrough = 2
 };
 
 enum class PageSizePreset {
@@ -27,7 +24,8 @@ enum class OrientationMode {
 using PdfProgressFn = void(*)(int current, int total, void* userData);
 
 struct PdfOptions {
-    QualityMode quality = QualityMode::Jpeg85;
+    CompressionMode compression = CompressionMode::Jpeg;
+    int jpegQuality = 85; // 1..100
     PageSizePreset pageSize = PageSizePreset::FitImage;
     OrientationMode orientation = OrientationMode::Auto;
     int marginPt = 0;

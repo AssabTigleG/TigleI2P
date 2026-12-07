@@ -1,8 +1,10 @@
 #include <windows.h>
+#include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <uxtheme.h>
 
 #include "pdf_writer.hpp"
 #include "resource.h"
@@ -11,11 +13,13 @@
 #pragma comment(lib, "kernel32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "uxtheme.lib")
 
 namespace {
 
@@ -43,6 +47,8 @@ constexpr int IDC_SORT_REV  = 118;
 constexpr int IDC_PREVIEW   = 119;
 constexpr int IDC_OPENAFTER = 120;
 constexpr int IDC_CTXMENU   = 121;
+constexpr int IDC_QUALSLIDE = 122;
+constexpr int IDC_QUALVAL   = 123;
 
 constexpr UINT WM_APP_PROGRESS = WM_APP + 10;
 constexpr UINT WM_APP_DONE     = WM_APP + 11;
@@ -124,12 +130,26 @@ HBITMAP g_hPreviewBmp = nullptr;
 HWND g_hExp = nullptr;
 HWND g_hQLbl = nullptr;
 HWND g_hQuality = nullptr;
+HWND g_hQualSlider = nullptr;
+HWND g_hQualVal = nullptr;
 HWND g_hPLbl = nullptr;
 HWND g_hPageSize = nullptr;
 HWND g_hOrient = nullptr;
 HWND g_hMargin = nullptr;
 HWND g_hStatus = nullptr;
 HFONT g_hFont = nullptr;
+
+void UpdateQualitySliderState() {
+    int comp = static_cast<int>(SendMessageW(g_hQuality, CB_GETCURSEL, 0, 0));
+    bool enableSlider = (comp == 0); // JPEG mode
+    EnableWindow(g_hQualSlider, enableSlider);
+    EnableWindow(g_hQualVal, enableSlider);
+
+    int q = static_cast<int>(SendMessageW(g_hQualSlider, TBM_GETPOS, 0, 0));
+    wchar_t buf[16] = {};
+    wsprintfW(buf, L"%d%%", q);
+    SetWindowTextW(g_hQualVal, buf);
+}
 
 void LoadUiSettings() {
     wchar_t ini[MAX_PATH] = {};
@@ -140,11 +160,17 @@ void LoadUiSettings() {
         int cnt = static_cast<int>(SendMessageW(hCb, CB_GETCOUNT, 0, 0));
         if (val >= 0 && val < cnt) SendMessageW(hCb, CB_SETCURSEL, static_cast<WPARAM>(val), 0);
     };
-    setCombo(g_hQuality,  L"Quality",     0);
+    setCombo(g_hQuality,  L"CompMode",    0);
     setCombo(g_hPageSize, L"PageSize",    0);
     setCombo(g_hOrient,   L"Orientation", 0);
     setCombo(g_hMargin,   L"Margin",      0);
     setCombo(g_hScale,    L"Scale",       0);
+
+    int jq = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"JpegQuality", 85, ini));
+    if (jq < 1) jq = 1;
+    if (jq > 100) jq = 100;
+    SendMessageW(g_hQualSlider, TBM_SETPOS, TRUE, static_cast<LPARAM>(jq));
+    UpdateQualitySliderState();
 
     SendMessageW(g_hPageNum,   BM_SETCHECK, GetPrivateProfileIntW(L"TigleI2P", L"PageNum",   0, ini) ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_hSplit,     BM_SETCHECK, GetPrivateProfileIntW(L"TigleI2P", L"Split",     0, ini) ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -162,8 +188,9 @@ void SaveUiSettings() {
         wsprintfW(buf, L"%d", val);
         WritePrivateProfileStringW(L"TigleI2P", key, buf, ini);
     };
-    saveInt(L"Quality",     static_cast<int>(SendMessageW(g_hQuality,  CB_GETCURSEL, 0, 0)));
-    saveInt(L"PageSize",    static_cast<int>(SendMessageW(g_hPageSize, CB_GETCURSEL, 0, 0)));
+    saveInt(L"CompMode",    static_cast<int>(SendMessageW(g_hQuality,    CB_GETCURSEL, 0, 0)));
+    saveInt(L"JpegQuality", static_cast<int>(SendMessageW(g_hQualSlider, TBM_GETPOS,     0, 0)));
+    saveInt(L"PageSize",    static_cast<int>(SendMessageW(g_hPageSize,   CB_GETCURSEL, 0, 0)));
     saveInt(L"Orientation", static_cast<int>(SendMessageW(g_hOrient,   CB_GETCURSEL, 0, 0)));
     saveInt(L"Margin",      static_cast<int>(SendMessageW(g_hMargin,   CB_GETCURSEL, 0, 0)));
     saveInt(L"Scale",       static_cast<int>(SendMessageW(g_hScale,    CB_GETCURSEL, 0, 0)));
@@ -199,20 +226,23 @@ void WriteStdout(const wchar_t* text) {
     }
 }
 
-TigleI2P::QualityMode ParseQualityArg(const wchar_t* s, bool* ok) {
-    if (ok) *ok = true;
+bool ParseQualityArg(const wchar_t* s, TigleI2P::CompressionMode* outComp, int* outJpegQ) {
     if (TigleI2P::StrEqI(s, L"lossless") || TigleI2P::StrEqI(s, L"rgb")) {
-        return TigleI2P::QualityMode::LosslessRgb;
+        *outComp = TigleI2P::CompressionMode::LosslessFlate;
+        return true;
     }
     if (TigleI2P::StrEqI(s, L"passthrough") || TigleI2P::StrEqI(s, L"keep")) {
-        return TigleI2P::QualityMode::JpegPassthrough;
+        *outComp = TigleI2P::CompressionMode::JpegPassthrough;
+        return true;
     }
-    if (TigleI2P::StrEq(s, L"100")) return TigleI2P::QualityMode::Jpeg100;
-    if (TigleI2P::StrEq(s, L"85"))  return TigleI2P::QualityMode::Jpeg85;
-    if (TigleI2P::StrEq(s, L"75"))  return TigleI2P::QualityMode::Jpeg75;
-    if (TigleI2P::StrEq(s, L"50"))  return TigleI2P::QualityMode::Jpeg50;
-    if (ok) *ok = false;
-    return TigleI2P::QualityMode::Jpeg85;
+    bool ok = false;
+    int q = TigleI2P::ParseInt(s, &ok);
+    if (ok && q >= 1 && q <= 100) {
+        *outComp = TigleI2P::CompressionMode::Jpeg;
+        *outJpegQ = q;
+        return true;
+    }
+    return false;
 }
 
 void MakeDefaultPdfPath(const wchar_t* firstImage, wchar_t* outPdf, size_t outCount) {
@@ -288,10 +318,8 @@ int RunCli(int argc, wchar_t** argv) {
         if ((TigleI2P::StrEqI(argv[i], L"-o") || TigleI2P::StrEqI(argv[i], L"/o")) && i + 1 < argc) {
             outPdf = argv[++i];
         } else if ((TigleI2P::StrEqI(argv[i], L"-q") || TigleI2P::StrEqI(argv[i], L"/q")) && i + 1 < argc) {
-            bool ok = false;
-            opts.quality = ParseQualityArg(argv[++i], &ok);
-            if (!ok) {
-                WriteStdout(L"Invalid quality. Use: 100, 85, 75, 50, lossless, or passthrough.\r\n");
+            if (!ParseQualityArg(argv[++i], &opts.compression, &opts.jpegQuality)) {
+                WriteStdout(L"Invalid quality. Use: 1..100, lossless, or passthrough.\r\n");
                 return 1;
             }
         } else if ((TigleI2P::StrEqI(argv[i], L"-p") || TigleI2P::StrEqI(argv[i], L"/p")) && i + 1 < argc) {
@@ -328,7 +356,7 @@ int RunCli(int argc, wchar_t** argv) {
             return ok ? 0 : 1;
         } else if (TigleI2P::StrEqI(argv[i], L"-h") || TigleI2P::StrEqI(argv[i], L"/h") ||
                    TigleI2P::StrEqI(argv[i], L"--help") || TigleI2P::StrEqI(argv[i], L"/?")) {
-            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144] [-d 96|150|300] [--uniform-width] [-n] [--split]\r\n");
+            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 1..100|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144] [-d 96|150|300] [--uniform-width] [-n] [--split]\r\n");
             return 0;
         } else if (inputCount < kMaxImages) {
             inputs[inputCount++] = argv[i];
@@ -610,15 +638,10 @@ void RefreshListBoxNow(int selectIdx) {
 
 void ReadGuiOptions(TigleI2P::PdfOptions* opts) {
     int sel = static_cast<int>(SendMessageW(g_hQuality, CB_GETCURSEL, 0, 0));
-    static const TigleI2P::QualityMode kModes[] = {
-        TigleI2P::QualityMode::Jpeg85,
-        TigleI2P::QualityMode::Jpeg100,
-        TigleI2P::QualityMode::Jpeg75,
-        TigleI2P::QualityMode::Jpeg50,
-        TigleI2P::QualityMode::LosslessRgb,
-        TigleI2P::QualityMode::JpegPassthrough
-    };
-    opts->quality = (sel >= 0 && sel < 6) ? kModes[sel] : TigleI2P::QualityMode::Jpeg85;
+    opts->compression = (sel == 1) ? TigleI2P::CompressionMode::LosslessFlate :
+                        (sel == 2) ? TigleI2P::CompressionMode::JpegPassthrough :
+                                     TigleI2P::CompressionMode::Jpeg;
+    opts->jpegQuality = static_cast<int>(SendMessageW(g_hQualSlider, TBM_GETPOS, 0, 0));
 
     int psSel = static_cast<int>(SendMessageW(g_hPageSize, CB_GETCURSEL, 0, 0));
     opts->pageSize = (psSel == 1) ? TigleI2P::PageSizePreset::A4 :
@@ -743,7 +766,7 @@ void LayoutControls(HWND hwnd) {
     if (dpi <= 0) dpi = 96;
 
     int pad = S(12, dpi);
-    int sideW = S(104, dpi);
+    int sideW = S(124, dpi);
     int sideX = w - pad - sideW;
     int listW = sideX - pad * 2;
     int bottomY = h - S(68, dpi);
@@ -753,37 +776,39 @@ void LayoutControls(HWND hwnd) {
 
     MoveWindow(g_hList, pad, pad, listW, listH, TRUE);
 
-    MoveWindow(g_hAdd,      sideX, pad,              sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hUp,       sideX, pad + S(32, dpi), sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hDown,     sideX, pad + S(62, dpi), sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hRem,      sideX, pad + S(92, dpi), sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hAdd,      sideX, pad,               sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hUp,       sideX, pad + S(32, dpi),  sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hDown,     sideX, pad + S(62, dpi),  sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hRem,      sideX, pad + S(92, dpi),  sideW, S(26, dpi), TRUE);
     MoveWindow(g_hClr,      sideX, pad + S(122, dpi), sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hSortAZ,   sideX, pad + S(152, dpi), S(32, dpi), S(24, dpi), TRUE);
-    MoveWindow(g_hSortDate, sideX + S(35, dpi), pad + S(152, dpi), S(35, dpi), S(24, dpi), TRUE);
-    MoveWindow(g_hSortRev,  sideX + S(73, dpi), pad + S(152, dpi), S(31, dpi), S(24, dpi), TRUE);
+    MoveWindow(g_hSortAZ,   sideX, pad + S(152, dpi), S(38, dpi), S(24, dpi), TRUE);
+    MoveWindow(g_hSortDate, sideX + S(42, dpi), pad + S(152, dpi), S(42, dpi), S(24, dpi), TRUE);
+    MoveWindow(g_hSortRev,  sideX + S(88, dpi), pad + S(152, dpi), S(36, dpi), S(24, dpi), TRUE);
     MoveWindow(g_hScale,    sideX, pad + S(182, dpi), sideW, S(120, dpi), TRUE);
 
     int expY = bottomY - S(36, dpi);
     int previewTop = pad + S(210, dpi);
-    int previewH = expY - S(54, dpi) - previewTop;
+    int previewH = expY - S(56, dpi) - previewTop;
     if (previewH >= S(40, dpi)) {
         MoveWindow(g_hPreview, sideX, previewTop, sideW, previewH, TRUE);
         ShowWindow(g_hPreview, SW_SHOW);
     } else {
         ShowWindow(g_hPreview, SW_HIDE);
     }
-    MoveWindow(g_hOpenAfter, sideX, expY - S(48, dpi), S(54, dpi), S(20, dpi), TRUE);
-    MoveWindow(g_hCtxMenu,   sideX + S(54, dpi), expY - S(48, dpi), S(52, dpi), S(20, dpi), TRUE);
-    MoveWindow(g_hPageNum,   sideX, expY - S(26, dpi), S(52, dpi), S(22, dpi), TRUE);
-    MoveWindow(g_hSplit,    sideX + S(54, dpi), expY - S(26, dpi), S(50, dpi), S(22, dpi), TRUE);
-    MoveWindow(g_hExp,      sideX, expY, sideW, S(30, dpi), TRUE);
+    MoveWindow(g_hOpenAfter, sideX, expY - S(48, dpi), S(60, dpi), S(20, dpi), TRUE);
+    MoveWindow(g_hCtxMenu,   sideX + S(62, dpi), expY - S(48, dpi), S(62, dpi), S(20, dpi), TRUE);
+    MoveWindow(g_hPageNum,   sideX, expY - S(26, dpi), S(64, dpi), S(22, dpi), TRUE);
+    MoveWindow(g_hSplit,     sideX + S(66, dpi), expY - S(26, dpi), S(58, dpi), S(22, dpi), TRUE);
+    MoveWindow(g_hExp,       sideX, expY, sideW, S(30, dpi), TRUE);
 
-    MoveWindow(g_hQLbl,     pad,               bottomY + S(4, dpi), S(50, dpi), S(22, dpi), TRUE);
-    MoveWindow(g_hQuality,  pad + S(52, dpi),  bottomY,             S(142, dpi), S(140, dpi), TRUE);
-    MoveWindow(g_hPLbl,     pad + S(204, dpi), bottomY + S(4, dpi), S(38, dpi), S(22, dpi), TRUE);
-    MoveWindow(g_hPageSize, pad + S(244, dpi), bottomY,             S(86, dpi), S(120, dpi), TRUE);
-    MoveWindow(g_hOrient,   pad + S(336, dpi), bottomY,             S(82, dpi), S(120, dpi), TRUE);
-    MoveWindow(g_hMargin,   pad + S(424, dpi), bottomY,             S(68, dpi), S(120, dpi), TRUE);
+    MoveWindow(g_hQLbl,       pad,                bottomY + S(4, dpi), S(48, dpi),  S(22, dpi), TRUE);
+    MoveWindow(g_hQuality,    pad + S(50, dpi),   bottomY,             S(112, dpi), S(120, dpi), TRUE);
+    MoveWindow(g_hQualSlider, pad + S(166, dpi),  bottomY + S(1, dpi), S(104, dpi), S(24, dpi), TRUE);
+    MoveWindow(g_hQualVal,    pad + S(272, dpi),  bottomY + S(4, dpi), S(38, dpi),  S(22, dpi), TRUE);
+    MoveWindow(g_hPLbl,       pad + S(316, dpi),  bottomY + S(4, dpi), S(36, dpi),  S(22, dpi), TRUE);
+    MoveWindow(g_hPageSize,   pad + S(354, dpi),  bottomY,             S(78, dpi),  S(120, dpi), TRUE);
+    MoveWindow(g_hOrient,     pad + S(436, dpi),  bottomY,             S(76, dpi),  S(120, dpi), TRUE);
+    MoveWindow(g_hMargin,     pad + S(516, dpi),  bottomY,             S(60, dpi),  S(120, dpi), TRUE);
 
     MoveWindow(g_hStatus,   pad, h - S(28, dpi), w - pad * 2, S(20, dpi), TRUE);
 }
@@ -846,13 +871,22 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                          S(64, dpi), S(288, dpi), S(142, dpi), S(140, dpi),
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_QUALITY)), hInst, nullptr);
 
-            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"85% (Default)"));
-            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100% (Max)"));
-            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"75% (Balanced)"));
-            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"50% (Compact)"));
+            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"JPEG"));
             SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Lossless (Flate)"));
             SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Keep Original JPEG"));
             SendMessageW(g_hQuality, CB_SETCURSEL, 0, 0);
+
+            g_hQualSlider = CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
+                                            WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS,
+                                            S(178, dpi), S(288, dpi), S(104, dpi), S(24, dpi),
+                                            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_QUALSLIDE)), hInst, nullptr);
+            SendMessageW(g_hQualSlider, TBM_SETRANGE, TRUE, MAKELONG(1, 100));
+            SendMessageW(g_hQualSlider, TBM_SETPOS, TRUE, 85);
+            SendMessageW(g_hQualSlider, TBM_SETPAGESIZE, 0, 5);
+
+            g_hQualVal = CreateWindowExW(0, L"STATIC", L"85%", WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                           S(284, dpi), S(292, dpi), S(38, dpi), S(22, dpi),
+                                           hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_QUALVAL)), hInst, nullptr);
 
             g_hPLbl = CreateWindowExW(0, L"STATIC", L"Page:", WS_CHILD | WS_VISIBLE,
                                         S(216, dpi), S(292, dpi), S(38, dpi), S(22, dpi),
@@ -922,16 +956,37 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
 
             HWND ctrls[] = { g_hList, g_hAdd, g_hUp, g_hDown, g_hRem, g_hClr, g_hSortAZ, g_hSortDate, g_hSortRev,
-                             g_hQLbl, g_hQuality, g_hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale,
+                             g_hQLbl, g_hQuality, g_hQualSlider, g_hQualVal, g_hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale,
                              g_hOpenAfter, g_hCtxMenu, g_hPageNum, g_hSplit, g_hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
             }
 
+            if (g_darkMode) {
+                HWND darkThemed[] = { g_hList, g_hAdd, g_hUp, g_hDown, g_hRem, g_hClr, g_hSortAZ, g_hSortDate, g_hSortRev,
+                                      g_hQuality, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hExp };
+                for (HWND c : darkThemed) {
+                    SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+                }
+                // Clear visual-style theme on checkboxes so WM_CTLCOLORSTATIC renders white text
+                HWND checks[] = { g_hOpenAfter, g_hCtxMenu, g_hPageNum, g_hSplit };
+                for (HWND cb : checks) {
+                    SetWindowTheme(cb, L"", L"");
+                }
+            }
+
             SendMessageW(g_hCtxMenu, BM_SETCHECK, IsContextMenuInstalled() ? BST_CHECKED : BST_UNCHECKED, 0);
             DragAcceptFiles(hwnd, TRUE);
             LoadUiSettings();
+            UpdateQualitySliderState();
             LayoutControls(hwnd);
+            return 0;
+        }
+
+        case WM_HSCROLL: {
+            if (reinterpret_cast<HWND>(lParam) == g_hQualSlider) {
+                UpdateQualitySliderState();
+            }
             return 0;
         }
 
@@ -944,8 +999,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             int dpi = static_cast<int>(GetDpiForSystem());
             if (dpi <= 0) dpi = 96;
-            mmi->ptMinTrackSize.x = S(528, dpi);
-            mmi->ptMinTrackSize.y = S(390, dpi);
+            mmi->ptMinTrackSize.x = S(616, dpi);
+            mmi->ptMinTrackSize.y = S(420, dpi);
             return 0;
         }
 
@@ -977,6 +1032,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             int id = LOWORD(wParam);
 
             switch (id) {
+                case IDC_QUALITY:
+                    if (HIWORD(wParam) == CBN_SELCHANGE) {
+                        UpdateQualitySliderState();
+                    }
+                    break;
                 case IDC_LIST:
                     if (HIWORD(wParam) == LBN_SELCHANGE) {
                         UpdatePreview();
@@ -1165,6 +1225,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     }
     if (argv) LocalFree(argv);
 
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
+    InitCommonControlsEx(&icc);
+
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc = MainWndProc;
     wc.hInstance = hInstance;
@@ -1177,7 +1240,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     int dpi = static_cast<int>(GetDpiForSystem());
     if (dpi <= 0) dpi = 96;
-    RECT wr = { 0, 0, S(520, dpi), S(430, dpi) };
+    RECT wr = { 0, 0, S(610, dpi), S(440, dpi) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
 
