@@ -452,6 +452,65 @@ bool ReadRawJpegBytes(const wchar_t* path, BYTE** outBuf, DWORD* outLen) {
     return true;
 }
 
+bool EncodeImageAdaptive(const GdiPlusApi& api, Gdiplus::GpImage** ioImg, UINT* ioW, UINT* ioH,
+                         ULONG baseQ, DWORD budgetBytes, BYTE** outBuf, DWORD* outLen) {
+    BYTE* bestBuf = nullptr;
+    DWORD bestLen = 0;
+
+    auto tryCandidate = [&](Gdiplus::GpImage* im, ULONG q) -> bool {
+        BYTE* b = nullptr;
+        DWORD l = 0;
+        if (!EncodeImageJpeg(api, im, q, &b, &l)) return false;
+        if (!bestBuf || l < bestLen) {
+            if (bestBuf) HeapFree(GetProcessHeap(), 0, bestBuf);
+            bestBuf = b;
+            bestLen = l;
+        } else {
+            HeapFree(GetProcessHeap(), 0, b);
+        }
+        return (bestLen <= budgetBytes);
+    };
+
+    if (tryCandidate(*ioImg, baseQ)) {
+        *outBuf = bestBuf;
+        *outLen = bestLen;
+        return true;
+    }
+
+    ULONG midQ = (baseQ > 55) ? 55 : 40;
+    if (midQ < baseQ && tryCandidate(*ioImg, midQ)) {
+        *outBuf = bestBuf;
+        *outLen = bestLen;
+        return true;
+    }
+
+    // Still over budget: downscale to 75% (min 640px) and try Q=38
+    UINT curMax = (*ioW > *ioH) ? *ioW : *ioH;
+    int step1Dim = static_cast<int>((curMax * 3) / 4);
+    if (step1Dim < 640 && curMax > 640) step1Dim = 640;
+    if (step1Dim > 0 && static_cast<UINT>(step1Dim) < curMax) {
+        *ioImg = DownscaleImageIfNeeded(api, *ioImg, ioW, ioH, step1Dim);
+        if (tryCandidate(*ioImg, 38)) {
+            *outBuf = bestBuf;
+            *outLen = bestLen;
+            return true;
+        }
+    }
+
+    // Final pass: downscale further to 66% (min 480px) and Q=28
+    curMax = (*ioW > *ioH) ? *ioW : *ioH;
+    int step2Dim = static_cast<int>((curMax * 2) / 3);
+    if (step2Dim < 480 && curMax > 480) step2Dim = 480;
+    if (step2Dim > 0 && static_cast<UINT>(step2Dim) < curMax) {
+        *ioImg = DownscaleImageIfNeeded(api, *ioImg, ioW, ioH, step2Dim);
+    }
+    tryCandidate(*ioImg, 28);
+
+    *outBuf = bestBuf;
+    *outLen = bestLen;
+    return (bestBuf != nullptr && bestLen > 0);
+}
+
 bool ExtractRawRgb24(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h, BYTE** outBuf, DWORD* outLen) {
     if (w == 0 || h == 0) return false;
     unsigned long long total = static_cast<unsigned long long>(w) * h * 3ULL;
@@ -534,6 +593,13 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
     int pagesWritten = 0;
     int firstWidthPt = 0;
 
+    unsigned long long remainingBudget = 0;
+    if (opts.targetSizeMb > 0) {
+        unsigned long long targetBytes = static_cast<unsigned long long>(opts.targetSizeMb) * 1024ULL * 1024ULL;
+        unsigned long long overhead = static_cast<unsigned long long>(imageCount) * 512ULL + 1024ULL;
+        remainingBudget = (targetBytes > overhead) ? (targetBytes - overhead) : (targetBytes / 2);
+    }
+
     for (int i = 0; i < imageCount && w.ok; ++i) {
         if (opts.progressFn) {
             opts.progressFn(i + 1, imageCount, opts.progressUserData);
@@ -571,7 +637,16 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
             if (needDownscale) {
                 img = DownscaleImageIfNeeded(api, img, &imgW, &imgH, opts.maxDimPx);
             }
-            if (comp == CompressionMode::LosslessFlate) {
+            if (opts.targetSizeMb > 0 && comp == CompressionMode::Jpeg) {
+                int remPages = imageCount - i;
+                if (remPages < 1) remPages = 1;
+                DWORD pageBudget = static_cast<DWORD>(remainingBudget / static_cast<unsigned long long>(remPages));
+                if (pageBudget < 4096) pageBudget = 4096;
+                isJpeg = EncodeImageAdaptive(api, &img, &imgW, &imgH, jpegQ, pageBudget, &imgBytes, &imgLen);
+                if (isJpeg) {
+                    remainingBudget = (remainingBudget > imgLen) ? (remainingBudget - imgLen) : 0;
+                }
+            } else if (comp == CompressionMode::LosslessFlate) {
                 if (EncodeImageLosslessFlate(api, img, imgW, imgH, &imgBytes, &imgLen)) {
                     isFlate = true;
                 } else if (!ExtractRawRgb24(api, img, imgW, imgH, &imgBytes, &imgLen)) {

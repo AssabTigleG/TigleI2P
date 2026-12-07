@@ -51,6 +51,7 @@ constexpr int IDC_CTXMENU   = 121;
 constexpr int IDC_QUALSLIDE = 122;
 constexpr int IDC_QUALVAL   = 123;
 constexpr int IDC_MAXDIM    = 124;
+constexpr int IDC_TARGETMB  = 125;
 
 constexpr UINT WM_APP_PROGRESS = WM_APP + 10;
 constexpr UINT WM_APP_DONE     = WM_APP + 11;
@@ -148,6 +149,7 @@ HWND g_hPageSize = nullptr;
 HWND g_hOrient = nullptr;
 HWND g_hMargin = nullptr;
 HWND g_hMaxDim = nullptr;
+HWND g_hTargetMb = nullptr;
 HWND g_hStatus = nullptr;
 HFONT g_hFont = nullptr;
 
@@ -178,6 +180,7 @@ void LoadUiSettings() {
     setCombo(g_hMargin,   L"Margin",      0);
     setCombo(g_hScale,    L"Scale",       0);
     setCombo(g_hMaxDim,   L"MaxDim",      0);
+    setCombo(g_hTargetMb, L"TargetMb",    0);
 
     int jq = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"JpegQuality", 85, ini));
     if (jq < 1) jq = 1;
@@ -208,6 +211,7 @@ void SaveUiSettings() {
     saveInt(L"Margin",      static_cast<int>(SendMessageW(g_hMargin,   CB_GETCURSEL, 0, 0)));
     saveInt(L"Scale",       static_cast<int>(SendMessageW(g_hScale,    CB_GETCURSEL, 0, 0)));
     saveInt(L"MaxDim",      static_cast<int>(SendMessageW(g_hMaxDim,   CB_GETCURSEL, 0, 0)));
+    saveInt(L"TargetMb",    static_cast<int>(SendMessageW(g_hTargetMb, CB_GETCURSEL, 0, 0)));
     saveInt(L"PageNum",     (SendMessageW(g_hPageNum,   BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
     saveInt(L"Split",       (SendMessageW(g_hSplit,     BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
     saveInt(L"OpenAfter",   (SendMessageW(g_hOpenAfter, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
@@ -358,6 +362,10 @@ int RunCli(int argc, wchar_t** argv) {
             bool ok = false;
             int md = TigleI2P::ParseInt(argv[++i], &ok);
             if (ok && md >= 100 && md <= 8000) opts.maxDimPx = md;
+        } else if ((TigleI2P::StrEqI(argv[i], L"-t") || TigleI2P::StrEqI(argv[i], L"--target-mb")) && i + 1 < argc) {
+            bool ok = false;
+            int tm = TigleI2P::ParseInt(argv[++i], &ok);
+            if (ok && tm >= 1 && tm <= 2000) opts.targetSizeMb = tm;
         } else if (TigleI2P::StrEqI(argv[i], L"--uniform-width") || TigleI2P::StrEqI(argv[i], L"/uniform")) {
             opts.uniformWidth = true;
         } else if (TigleI2P::StrEqI(argv[i], L"--page-numbers") || TigleI2P::StrEqI(argv[i], L"-n") || TigleI2P::StrEqI(argv[i], L"/n")) {
@@ -841,6 +849,10 @@ void ReadGuiOptions(TigleI2P::PdfOptions* opts) {
     static const int kMaxDims[] = { 0, 1920, 1600, 1280, 1024 };
     opts->maxDimPx = (mdSel >= 0 && mdSel < 5) ? kMaxDims[mdSel] : 0;
 
+    int tmSel = static_cast<int>(SendMessageW(g_hTargetMb, CB_GETCURSEL, 0, 0));
+    static const int kTargets[] = { 0, 2, 5, 10, 20 };
+    opts->targetSizeMb = (tmSel >= 0 && tmSel < 5) ? kTargets[tmSel] : 0;
+
     opts->pageNumbers = (SendMessageW(g_hPageNum, BM_GETCHECK, 0, 0) == BST_CHECKED);
 }
 
@@ -1028,8 +1040,9 @@ void LayoutControls(HWND hwnd) {
     place(g_hPageSize, pad + S(54, dpi),  row2Y,             S(100, dpi), cbH);
     place(g_hOrient,   pad + S(162, dpi), row2Y,             S(96, dpi), cbH);
     place(g_hMargin,   pad + S(266, dpi), row2Y,             S(74, dpi), cbH);
-    place(g_hScale,    pad + S(348, dpi), row2Y,             S(110, dpi), cbH);
-    place(g_hMaxDim,   pad + S(464, dpi), row2Y,             S(112, dpi), cbH);
+    place(g_hScale,    pad + S(348, dpi), row2Y,             S(102, dpi), cbH);
+    place(g_hMaxDim,   pad + S(456, dpi), row2Y,             S(106, dpi), cbH);
+    place(g_hTargetMb, pad + S(568, dpi), row2Y,             S(104, dpi), cbH);
 
     place(g_hStatus,   pad, h - pad - statusH + S(2, dpi), w - pad * 2, statusH);
 
@@ -1165,6 +1178,17 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hMaxDim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Max: 1024 px"));
             SendMessageW(g_hMaxDim, CB_SETCURSEL, 0, 0);
 
+            g_hTargetMb = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                                          WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                          0, 0, 10, 10,
+                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_TARGETMB)), hInst, nullptr);
+            SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: Off"));
+            SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 2 MB"));
+            SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 5 MB"));
+            SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 10 MB"));
+            SendMessageW(g_hTargetMb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Target: 20 MB"));
+            SendMessageW(g_hTargetMb, CB_SETCURSEL, 0, 0);
+
             g_hOpenAfter = CreateWindowExW(0, L"BUTTON", L"Open After", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                            0, 0, 10, 10,
                                            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_OPENAFTER)), hInst, nullptr);
@@ -1192,7 +1216,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
 
             HWND ctrls[] = { g_hList, g_hAdd, g_hUp, g_hDown, g_hRem, g_hClr, g_hSortAZ, g_hSortDate, g_hSortRev,
-                             g_hQLbl, g_hQuality, g_hQualSlider, g_hQualVal, g_hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hMaxDim,
+                             g_hQLbl, g_hQuality, g_hQualSlider, g_hQualVal, g_hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hMaxDim, g_hTargetMb,
                              g_hOpenAfter, g_hCtxMenu, g_hPageNum, g_hSplit, g_hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
@@ -1200,7 +1224,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
             if (g_darkMode) {
                 HWND darkThemed[] = { g_hList, g_hAdd, g_hUp, g_hDown, g_hRem, g_hClr, g_hSortAZ, g_hSortDate, g_hSortRev,
-                                      g_hQuality, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hMaxDim, g_hExp };
+                                      g_hQuality, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hMaxDim, g_hTargetMb, g_hExp };
                 for (HWND c : darkThemed) {
                     SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
                 }
@@ -1236,7 +1260,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             int dpi = static_cast<int>(GetDpiForSystem());
             if (dpi <= 0) dpi = 96;
-            mmi->ptMinTrackSize.x = S(680, dpi);
+            mmi->ptMinTrackSize.x = S(700, dpi);
             mmi->ptMinTrackSize.y = S(460, dpi);
             return 0;
         }

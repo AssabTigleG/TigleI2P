@@ -8,7 +8,7 @@ Ultra-lightweight, zero-CRT native Win32/C++20 image-to-PDF converter.
 - **Smart Image Pipeline**:
   - **EXIF Auto-Rotation**: Reads `PropertyTagOrientation` (`0x0112`) so phone photos appear upright.
   - **Transparent PNG/GIF Compositing**: Draws RGBA images onto white before encoding.
-  - **Quality Modes**: `85%` (Default), `100%`, `75%`, `50%`, **Lossless** (compact `/FlateDecode` PNG `IDAT` stream), and **Keep Original JPEG** (zero-reencode `/DCTDecode` passthrough).
+  - **Quality & Size Modes**: `1–100%` JPEG slider (`85%` default), **Lossless** (compact `/FlateDecode`), **Keep Original JPEG**, **Max Dimension** bicubic downscaling (`Original / 1920 / 1600 / 1280 / 1024 px`), and **Target PDF Size** (`Off / 2 / 5 / 10 / 20 MB` adaptive per-image budget).
 - **Flexible Page Layout**:
   - **Page Size**: `Fit Image`, `A4`, `Letter` with `Auto / Portrait / Landscape` orientation and `0 / 10 / 20 / 36 pt` margins.
   - **DPI / Scaling**: `96 DPI`, `150 DPI`, `300 DPI`, or `Match 1st W` (uniform page width).
