@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 
 #include "pdf_writer.hpp"
 #include "resource.h"
@@ -11,6 +12,7 @@
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "shlwapi.lib")
 
 namespace {
 
@@ -223,6 +225,49 @@ void AddImagePath(const wchar_t* path) {
     TigleI2P::StrCopy(g_paths[g_pathCount++], MAX_PATH, path);
 }
 
+void SwapPaths(int a, int b) {
+    wchar_t tmp[MAX_PATH] = {};
+    TigleI2P::StrCopy(tmp, MAX_PATH, g_paths[a]);
+    TigleI2P::StrCopy(g_paths[a], MAX_PATH, g_paths[b]);
+    TigleI2P::StrCopy(g_paths[b], MAX_PATH, g_paths[a] /* overwritten below */);
+    TigleI2P::StrCopy(g_paths[b], MAX_PATH, tmp);
+}
+
+void SortPathRangeNatural(int startIdx, int endIdx) {
+    for (int i = startIdx; i < endIdx; ++i) {
+        for (int j = i + 1; j < endIdx; ++j) {
+            if (StrCmpLogicalW(g_paths[i], g_paths[j]) > 0) {
+                SwapPaths(i, j);
+            }
+        }
+    }
+}
+
+void ScanFolderRecursive(const wchar_t* folder) {
+    if (!folder || g_pathCount >= kMaxImages) return;
+    wchar_t pattern[MAX_PATH] = {};
+    wsprintfW(pattern, L"%s\\*", folder);
+
+    WIN32_FIND_DATAW fd = {};
+    HANDLE hFind = FindFirstFileW(pattern, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+
+    do {
+        if (TigleI2P::StrEq(fd.cFileName, L".") || TigleI2P::StrEq(fd.cFileName, L"..")) {
+            continue;
+        }
+        wchar_t full[MAX_PATH] = {};
+        wsprintfW(full, L"%s\\%s", folder, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            ScanFolderRecursive(full);
+        } else {
+            AddImagePath(full);
+        }
+    } while (g_pathCount < kMaxImages && FindNextFileW(hFind, &fd));
+
+    FindClose(hFind);
+}
+
 void OnAddImages(HWND hwnd) {
     constexpr DWORD kBufChars = 16384;
     auto* fileBuf = static_cast<wchar_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, kBufChars * sizeof(wchar_t)));
@@ -255,11 +300,8 @@ void OnAddImages(HWND hwnd) {
     HeapFree(GetProcessHeap(), 0, fileBuf);
 }
 
-void SwapPaths(int a, int b) {
-    wchar_t tmp[MAX_PATH] = {};
-    TigleI2P::StrCopy(tmp, MAX_PATH, g_paths[a]);
-    TigleI2P::StrCopy(g_paths[a], MAX_PATH, g_paths[b]);
-    TigleI2P::StrCopy(g_paths[b], MAX_PATH, tmp);
+void RefreshListBoxNow(int selectIdx) {
+    RefreshListBox(selectIdx);
 }
 
 void ReadGuiOptions(TigleI2P::PdfOptions* opts) {
@@ -474,13 +516,22 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         case WM_DROPFILES: {
             HDROP hDrop = reinterpret_cast<HDROP>(wParam);
             UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+            int beforeCount = g_pathCount;
             for (UINT i = 0; i < count && g_pathCount < kMaxImages; ++i) {
                 wchar_t path[MAX_PATH] = {};
                 if (DragQueryFileW(hDrop, i, path, MAX_PATH) > 0) {
-                    AddImagePath(path);
+                    DWORD attrs = GetFileAttributesW(path);
+                    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                        ScanFolderRecursive(path);
+                    } else {
+                        AddImagePath(path);
+                    }
                 }
             }
             DragFinish(hDrop);
+            if (g_pathCount > beforeCount) {
+                SortPathRangeNatural(beforeCount, g_pathCount);
+            }
             RefreshListBox(g_pathCount - 1);
             return 0;
         }

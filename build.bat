@@ -37,7 +37,7 @@ cl.exe /nologo /O1 /Oi /GS- /Gs65536 /GR- /GL /Gy /W4 /permissive- /utf-8 /std:c
     src\main.cpp src\pdf_writer.cpp ^
     crt_stubs.obj bin\resource.res ^
     /link /SUBSYSTEM:WINDOWS /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /LTCG /OPT:REF /OPT:ICF /OUT:bin\TigleI2P.exe ^
-    kernel32.lib user32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib
+    kernel32.lib user32.lib gdi32.lib shell32.lib comdlg32.lib ole32.lib shlwapi.lib
 
 if %ERRORLEVEL% equ 0 (
     echo.
