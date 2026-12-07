@@ -22,11 +22,14 @@ target_link_libraries(TigleI2P PRIVATE
     shell32
     comdlg32
     ole32
+    shlwapi
+    dwmapi
+    advapi32
 )
 
 if(MSVC)
     set_source_files_properties(src/crt_stubs.cpp PROPERTIES COMPILE_FLAGS "/GL-")
-    target_compile_options(TigleI2P PRIVATE /O1 /Oi /GS- /GR- /GL /Gy /W4 /permissive- /utf-8)
+    target_compile_options(TigleI2P PRIVATE /O1 /Oi /GS- /Gs65536 /GR- /GL /Gy /W4 /permissive- /utf-8)
     set_target_properties(TigleI2P PROPERTIES
         LINK_FLAGS "/SUBSYSTEM:WINDOWS /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /LTCG /OPT:REF /OPT:ICF"
     )

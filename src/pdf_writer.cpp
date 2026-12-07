@@ -20,6 +20,16 @@ using FnGdipGetImageHeight = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, U
 using FnGdipSaveImageToStream = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, IStream*, GDIPCONST CLSID*, GDIPCONST Gdiplus::EncoderParameters*);
 using FnGdipBitmapLockBits = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpBitmap*, GDIPCONST Gdiplus::Rect*, UINT, Gdiplus::PixelFormat, Gdiplus::BitmapData*);
 using FnGdipBitmapUnlockBits = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpBitmap*, Gdiplus::BitmapData*);
+using FnGdipGetPropertyItemSize = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, PROPID, UINT*);
+using FnGdipGetPropertyItem = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, PROPID, UINT, Gdiplus::PropertyItem*);
+using FnGdipImageRotateFlip = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, Gdiplus::RotateFlipType);
+using FnGdipGetImagePixelFormat = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, Gdiplus::PixelFormat*);
+using FnGdipCreateBitmapFromScan0 = Gdiplus::GpStatus(WINGDIPAPI*)(INT, INT, INT, Gdiplus::PixelFormat, BYTE*, Gdiplus::GpBitmap**);
+using FnGdipGetImageGraphicsContext = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, Gdiplus::GpGraphics**);
+using FnGdipGraphicsClear = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::ARGB);
+using FnGdipDrawImageRectI = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::GpImage*, INT, INT, INT, INT);
+using FnGdipDeleteGraphics = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*);
+using FnGdipCreateFromHDC = Gdiplus::GpStatus(WINGDIPAPI*)(HDC, Gdiplus::GpGraphics**);
 using FnGdipDisposeImage = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*);
 
 struct GdiPlusApi {
@@ -35,9 +45,21 @@ struct GdiPlusApi {
     FnGdipSaveImageToStream saveToStream = nullptr;
     FnGdipBitmapLockBits lockBits = nullptr;
     FnGdipBitmapUnlockBits unlockBits = nullptr;
+    FnGdipGetPropertyItemSize getPropSize = nullptr;
+    FnGdipGetPropertyItem getProp = nullptr;
+    FnGdipImageRotateFlip rotateFlip = nullptr;
+    FnGdipGetImagePixelFormat getPixelFormat = nullptr;
+    FnGdipCreateBitmapFromScan0 createBitmap = nullptr;
+    FnGdipGetImageGraphicsContext getGraphics = nullptr;
+    FnGdipGraphicsClear graphicsClear = nullptr;
+    FnGdipDrawImageRectI drawImageRectI = nullptr;
+    FnGdipDeleteGraphics deleteGraphics = nullptr;
+    FnGdipCreateFromHDC createFromHdc = nullptr;
     FnGdipDisposeImage disposeImage = nullptr;
     CLSID jpegClsid = {};
+    CLSID pngClsid = {};
     bool hasJpeg = false;
+    bool hasPng = false;
 };
 
 int GetEncoderClsid(const GdiPlusApi& api, const WCHAR* mime, CLSID* pClsid) {
@@ -76,7 +98,17 @@ bool InitGdiPlus(GdiPlusApi* api) {
     api->saveToStream = reinterpret_cast<FnGdipSaveImageToStream>(GetProcAddress(api->dll, "GdipSaveImageToStream"));
     api->lockBits     = reinterpret_cast<FnGdipBitmapLockBits>(GetProcAddress(api->dll, "GdipBitmapLockBits"));
     api->unlockBits   = reinterpret_cast<FnGdipBitmapUnlockBits>(GetProcAddress(api->dll, "GdipBitmapUnlockBits"));
-    api->disposeImage = reinterpret_cast<FnGdipDisposeImage>(GetProcAddress(api->dll, "GdipDisposeImage"));
+    api->getPropSize    = reinterpret_cast<FnGdipGetPropertyItemSize>(GetProcAddress(api->dll, "GdipGetPropertyItemSize"));
+    api->getProp        = reinterpret_cast<FnGdipGetPropertyItem>(GetProcAddress(api->dll, "GdipGetPropertyItem"));
+    api->rotateFlip     = reinterpret_cast<FnGdipImageRotateFlip>(GetProcAddress(api->dll, "GdipImageRotateFlip"));
+    api->getPixelFormat = reinterpret_cast<FnGdipGetImagePixelFormat>(GetProcAddress(api->dll, "GdipGetImagePixelFormat"));
+    api->createBitmap   = reinterpret_cast<FnGdipCreateBitmapFromScan0>(GetProcAddress(api->dll, "GdipCreateBitmapFromScan0"));
+    api->getGraphics    = reinterpret_cast<FnGdipGetImageGraphicsContext>(GetProcAddress(api->dll, "GdipGetImageGraphicsContext"));
+    api->graphicsClear  = reinterpret_cast<FnGdipGraphicsClear>(GetProcAddress(api->dll, "GdipGraphicsClear"));
+    api->drawImageRectI = reinterpret_cast<FnGdipDrawImageRectI>(GetProcAddress(api->dll, "GdipDrawImageRectI"));
+    api->deleteGraphics = reinterpret_cast<FnGdipDeleteGraphics>(GetProcAddress(api->dll, "GdipDeleteGraphics"));
+    api->createFromHdc  = reinterpret_cast<FnGdipCreateFromHDC>(GetProcAddress(api->dll, "GdipCreateFromHDC"));
+    api->disposeImage   = reinterpret_cast<FnGdipDisposeImage>(GetProcAddress(api->dll, "GdipDisposeImage"));
 
     if (!api->startup || !api->shutdown || !api->getEncSize || !api->getEncoders ||
         !api->loadImage || !api->getWidth || !api->getHeight || !api->saveToStream ||
@@ -94,7 +126,74 @@ bool InitGdiPlus(GdiPlusApi* api) {
     }
 
     api->hasJpeg = (GetEncoderClsid(*api, L"image/jpeg", &api->jpegClsid) >= 0);
+    api->hasPng  = (GetEncoderClsid(*api, L"image/png", &api->pngClsid) >= 0);
     return true;
+}
+
+WORD ApplyExifOrientation(const GdiPlusApi& api, Gdiplus::GpImage* img) {
+    if (!api.getPropSize || !api.getProp || !api.rotateFlip || !img) return 1;
+
+    constexpr PROPID kOrientationTag = 0x0112;
+    UINT size = 0;
+    if (api.getPropSize(img, kOrientationTag, &size) != Gdiplus::Ok || size < sizeof(Gdiplus::PropertyItem)) {
+        return 1;
+    }
+
+    auto* item = static_cast<Gdiplus::PropertyItem*>(HeapAlloc(GetProcessHeap(), 0, size));
+    if (!item) return 1;
+
+    WORD orient = 1;
+    if (api.getProp(img, kOrientationTag, size, item) == Gdiplus::Ok && item->value && item->length >= 2) {
+        orient = *static_cast<const WORD*>(item->value);
+        static const Gdiplus::RotateFlipType kMap[9] = {
+            Gdiplus::RotateNoneFlipNone,
+            Gdiplus::RotateNoneFlipNone, // 1
+            Gdiplus::RotateNoneFlipX,    // 2
+            Gdiplus::Rotate180FlipNone,  // 3
+            Gdiplus::RotateNoneFlipY,    // 4
+            Gdiplus::Rotate90FlipX,      // 5
+            Gdiplus::Rotate90FlipNone,   // 6
+            Gdiplus::Rotate270FlipX,     // 7
+            Gdiplus::Rotate270FlipNone   // 8
+        };
+        if (orient >= 2 && orient <= 8) {
+            api.rotateFlip(img, kMap[orient]);
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, item);
+    return orient;
+}
+
+Gdiplus::GpImage* CompositeWhiteIfAlpha(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h) {
+    if (!img || w == 0 || h == 0 || !api.getPixelFormat || !api.createBitmap ||
+        !api.getGraphics || !api.graphicsClear || !api.drawImageRectI || !api.deleteGraphics) {
+        return img;
+    }
+
+    Gdiplus::PixelFormat fmt = 0;
+    if (api.getPixelFormat(img, &fmt) != Gdiplus::Ok) return img;
+
+    constexpr Gdiplus::PixelFormat kAlphaFlag = 0x00040000;
+    constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
+    if ((fmt & kAlphaFlag) == 0) return img;
+
+    Gdiplus::GpBitmap* opaque = nullptr;
+    if (api.createBitmap(static_cast<INT>(w), static_cast<INT>(h), 0, kFormat24bppRGB, nullptr, &opaque) != Gdiplus::Ok || !opaque) {
+        return img;
+    }
+
+    Gdiplus::GpGraphics* gfx = nullptr;
+    if (api.getGraphics(opaque, &gfx) == Gdiplus::Ok && gfx) {
+        api.graphicsClear(gfx, 0xFFFFFFFF);
+        api.drawImageRectI(gfx, img, 0, 0, static_cast<INT>(w), static_cast<INT>(h));
+        api.deleteGraphics(gfx);
+        api.disposeImage(img);
+        return opaque;
+    }
+
+    api.disposeImage(opaque);
+    return img;
 }
 
 void ShutdownGdiPlus(GdiPlusApi* api) {
@@ -110,7 +209,7 @@ void ShutdownGdiPlus(GdiPlusApi* api) {
 
 struct PdfStreamWriter {
     HANDLE hFile = INVALID_HANDLE_VALUE;
-    DWORD offset = 0;
+    unsigned long long offset = 0;
     bool ok = true;
 
     void WriteRaw(const void* data, DWORD len) {
@@ -179,6 +278,131 @@ bool EncodeImageJpeg(const GdiPlusApi& api, Gdiplus::GpImage* img, ULONG quality
     return encoded;
 }
 
+bool EncodeImageLosslessFlate(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h, BYTE** outBuf, DWORD* outLen) {
+    if (!api.hasPng || !api.getPixelFormat || !api.createBitmap || !api.getGraphics ||
+        !api.drawImageRectI || !api.deleteGraphics) {
+        return false;
+    }
+
+    // Ensure 24bppRGB so GDI+ writes PNG colorType=2 (RGB), bitDepth=8, interlace=0
+    constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
+    Gdiplus::PixelFormat fmt = 0;
+    Gdiplus::GpImage* target = img;
+    Gdiplus::GpBitmap* converted = nullptr;
+    if (api.getPixelFormat(img, &fmt) != Gdiplus::Ok || fmt != kFormat24bppRGB) {
+        if (api.createBitmap(static_cast<INT>(w), static_cast<INT>(h), 0, kFormat24bppRGB, nullptr, &converted) != Gdiplus::Ok || !converted) {
+            return false;
+        }
+        Gdiplus::GpGraphics* gfx = nullptr;
+        if (api.getGraphics(converted, &gfx) != Gdiplus::Ok || !gfx) {
+            api.disposeImage(converted);
+            return false;
+        }
+        api.graphicsClear(gfx, 0xFFFFFFFF);
+        api.drawImageRectI(gfx, img, 0, 0, static_cast<INT>(w), static_cast<INT>(h));
+        api.deleteGraphics(gfx);
+        target = converted;
+    }
+
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
+        if (converted) api.disposeImage(converted);
+        return false;
+    }
+
+    bool ok = false;
+    if (api.saveToStream(target, stream, &api.pngClsid, nullptr) == Gdiplus::Ok) {
+        HGLOBAL hMem = nullptr;
+        if (SUCCEEDED(GetHGlobalFromStream(stream, &hMem)) && hMem) {
+            SIZE_T sz = GlobalSize(hMem);
+            const auto* png = static_cast<const BYTE*>(GlobalLock(hMem));
+            if (png && sz > 33 && png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G') {
+                // Verify IHDR: bitDepth==8 (offset 24), colorType==2 RGB (offset 25), interlace==0 (offset 28)
+                if (png[24] == 8 && png[25] == 2 && png[28] == 0) {
+                    auto readBE32 = [](const BYTE* p) -> DWORD {
+                        return (static_cast<DWORD>(p[0]) << 24) | (static_cast<DWORD>(p[1]) << 16) |
+                               (static_cast<DWORD>(p[2]) << 8)  | static_cast<DWORD>(p[3]);
+                    };
+                    // First pass: sum IDAT payload sizes
+                    DWORD totalIdat = 0;
+                    SIZE_T pos = 8;
+                    while (pos + 12 <= sz) {
+                        DWORD chunkLen = readBE32(png + pos);
+                        if (pos + 12 + chunkLen > sz) break;
+                        if (png[pos + 4] == 'I' && png[pos + 5] == 'D' &&
+                            png[pos + 6] == 'A' && png[pos + 7] == 'T') {
+                            totalIdat += chunkLen;
+                        }
+                        pos += 12 + chunkLen;
+                    }
+                    if (totalIdat > 0) {
+                        auto* idatBuf = static_cast<BYTE*>(HeapAlloc(GetProcessHeap(), 0, totalIdat));
+                        if (idatBuf) {
+                            DWORD dstOff = 0;
+                            pos = 8;
+                            while (pos + 12 <= sz) {
+                                DWORD chunkLen = readBE32(png + pos);
+                                if (pos + 12 + chunkLen > sz) break;
+                                if (png[pos + 4] == 'I' && png[pos + 5] == 'D' &&
+                                    png[pos + 6] == 'A' && png[pos + 7] == 'T') {
+                                    memcpy(idatBuf + dstOff, png + pos + 8, chunkLen);
+                                    dstOff += chunkLen;
+                                }
+                                pos += 12 + chunkLen;
+                            }
+                            *outBuf = idatBuf;
+                            *outLen = totalIdat;
+                            ok = true;
+                        }
+                    }
+                }
+            }
+            if (png) GlobalUnlock(hMem);
+        }
+    }
+
+    stream->Release();
+    if (converted) api.disposeImage(converted);
+    return ok;
+}
+
+bool ReadRawJpegBytes(const wchar_t* path, BYTE** outBuf, DWORD* outLen) {
+    if (!path) return false;
+    const wchar_t* dot = StrFindLast(path, L'.');
+    if (!dot || (!StrEqI(dot, L".jpg") && !StrEqI(dot, L".jpeg"))) {
+        return false;
+    }
+
+    HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+
+    LARGE_INTEGER li = {};
+    if (!GetFileSizeEx(hFile, &li) || li.QuadPart < 4 || li.QuadPart > 0x7FFFFFFFLL) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    DWORD size = static_cast<DWORD>(li.QuadPart);
+    auto* buf = static_cast<BYTE*>(HeapAlloc(GetProcessHeap(), 0, size));
+    if (!buf) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    DWORD read = 0;
+    BOOL ok = ReadFile(hFile, buf, size, &read, nullptr);
+    CloseHandle(hFile);
+
+    if (!ok || read != size || buf[0] != 0xFF || buf[1] != 0xD8) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        return false;
+    }
+
+    *outBuf = buf;
+    *outLen = size;
+    return true;
+}
+
 bool ExtractRawRgb24(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h, BYTE** outBuf, DWORD* outLen) {
     if (w == 0 || h == 0) return false;
     unsigned long long total = static_cast<unsigned long long>(w) * h * 3ULL;
@@ -218,8 +442,9 @@ bool ExtractRawRgb24(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT 
 } // namespace
 
 int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
-                       const wchar_t* outPdfPath, QualityMode quality) {
+                       const wchar_t* outPdfPath, const PdfOptions& opts) {
     if (!imagePaths || imageCount <= 0 || !outPdfPath) return 0;
+    const QualityMode quality = opts.quality;
 
     GdiPlusApi api;
     if (!InitGdiPlus(&api)) return 0;
@@ -230,9 +455,9 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         return 0;
     }
 
-    // Reserve object slots: 1=Catalog, 2=Pages, then 3 objects per page (Page, Contents, Image)
-    const int maxObjects = 2 + imageCount * 3;
-    auto* offsets = static_cast<DWORD*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (maxObjects + 1) * sizeof(DWORD)));
+    // Reserve object slots: 1=Catalog, 2=Pages, optional 3=Helvetica Font, then 3 objects per page, +1 Info
+    const int maxObjects = 4 + imageCount * 3;
+    auto* offsets = static_cast<unsigned long long*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (maxObjects + 1) * sizeof(unsigned long long)));
     auto* pageIds = static_cast<int*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, imageCount * sizeof(int)));
     if (!offsets || !pageIds) {
         if (offsets) HeapFree(GetProcessHeap(), 0, offsets);
@@ -246,30 +471,61 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
     w.hFile = hFile;
     w.WriteStr("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
+    int fontObj = 0;
     int nextObjId = 3;
+    if (opts.pageNumbers) {
+        fontObj = nextObjId++;
+        offsets[fontObj] = w.offset;
+        char fontBuf[128] = {};
+        wsprintfA(fontBuf, "%d 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n", fontObj);
+        w.WriteStr(fontBuf);
+    }
+
     int pagesWritten = 0;
+    int firstWidthPt = 0;
 
     for (int i = 0; i < imageCount && w.ok; ++i) {
+        if (opts.progressFn) {
+            opts.progressFn(i + 1, imageCount, opts.progressUserData);
+        }
+
         Gdiplus::GpImage* img = nullptr;
         if (api.loadImage(imagePaths[i], &img) != Gdiplus::Ok || !img) {
             continue;
         }
 
+        WORD orient = ApplyExifOrientation(api, img);
+
         UINT imgW = 0, imgH = 0;
         api.getWidth(img, &imgW);
         api.getHeight(img, &imgH);
 
+        Gdiplus::PixelFormat origFmt = 0;
+        if (api.getPixelFormat) {
+            api.getPixelFormat(img, &origFmt);
+        }
+
         BYTE* imgBytes = nullptr;
         DWORD imgLen = 0;
         bool isJpeg = false;
+        bool isFlate = false;
 
-        if (imgW > 0 && imgH > 0) {
+        constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
+        if (imgW > 0 && imgH > 0 && quality == QualityMode::JpegPassthrough &&
+            orient == 1 && origFmt == kFormat24bppRGB &&
+            ReadRawJpegBytes(imagePaths[i], &imgBytes, &imgLen)) {
+            isJpeg = true;
+        } else if (imgW > 0 && imgH > 0) {
+            img = CompositeWhiteIfAlpha(api, img, imgW, imgH);
             if (quality == QualityMode::LosslessRgb) {
-                if (!ExtractRawRgb24(api, img, imgW, imgH, &imgBytes, &imgLen)) {
+                if (EncodeImageLosslessFlate(api, img, imgW, imgH, &imgBytes, &imgLen)) {
+                    isFlate = true;
+                } else if (!ExtractRawRgb24(api, img, imgW, imgH, &imgBytes, &imgLen)) {
                     isJpeg = EncodeImageJpeg(api, img, 100, &imgBytes, &imgLen);
                 }
             } else {
-                isJpeg = EncodeImageJpeg(api, img, static_cast<ULONG>(quality), &imgBytes, &imgLen);
+                ULONG q = (quality == QualityMode::JpegPassthrough) ? 85UL : static_cast<ULONG>(quality);
+                isJpeg = EncodeImageJpeg(api, img, q, &imgBytes, &imgLen);
             }
         }
 
@@ -279,10 +535,56 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
             continue;
         }
 
-        int wPt = MulDiv(static_cast<int>(imgW), 72, 96);
-        int hPt = MulDiv(static_cast<int>(imgH), 72, 96);
-        if (wPt < 1) wPt = 1;
-        if (hPt < 1) hPt = 1;
+        int dpi = (opts.targetDpi > 0) ? opts.targetDpi : 96;
+        int imgPtW = MulDiv(static_cast<int>(imgW), 72, dpi);
+        int imgPtH = MulDiv(static_cast<int>(imgH), 72, dpi);
+        if (imgPtW < 1) imgPtW = 1;
+        if (imgPtH < 1) imgPtH = 1;
+
+        if (opts.uniformWidth && opts.pageSize == PageSizePreset::FitImage) {
+            if (firstWidthPt == 0) {
+                firstWidthPt = imgPtW;
+            } else {
+                imgPtW = firstWidthPt;
+                imgPtH = static_cast<int>((static_cast<unsigned long long>(firstWidthPt) * imgH + imgW / 2) / imgW);
+                if (imgPtH < 1) imgPtH = 1;
+            }
+        }
+
+        int margin = (opts.marginPt >= 0 && opts.marginPt <= 144) ? opts.marginPt : 0;
+        int pageW = imgPtW + margin * 2;
+        int pageH = imgPtH + margin * 2;
+        int drawX = margin;
+        int drawY = margin;
+        int drawW = imgPtW;
+        int drawH = imgPtH;
+
+        if (opts.pageSize != PageSizePreset::FitImage) {
+            int baseW = (opts.pageSize == PageSizePreset::A4) ? 595 : 612;
+            int baseH = (opts.pageSize == PageSizePreset::A4) ? 842 : 792;
+            bool landscape = (opts.orientation == OrientationMode::Landscape) ||
+                             (opts.orientation == OrientationMode::Auto && imgW > imgH);
+            pageW = landscape ? baseH : baseW;
+            pageH = landscape ? baseW : baseH;
+
+            int availW = pageW - margin * 2;
+            int availH = pageH - margin * 2;
+            if (availW < 1) availW = 1;
+            if (availH < 1) availH = 1;
+
+            // Fit proportionally inside availW x availH
+            if (static_cast<unsigned long long>(imgW) * availH >= static_cast<unsigned long long>(availW) * imgH) {
+                drawW = availW;
+                drawH = static_cast<int>((static_cast<unsigned long long>(availW) * imgH + imgW / 2) / imgW);
+            } else {
+                drawH = availH;
+                drawW = static_cast<int>((static_cast<unsigned long long>(availH) * imgW + imgH / 2) / imgH);
+            }
+            if (drawW < 1) drawW = 1;
+            if (drawH < 1) drawH = 1;
+            drawX = (pageW - drawW) / 2;
+            drawY = (pageH - drawH) / 2;
+        }
 
         int pageObj = nextObjId++;
         int contentObj = nextObjId++;
@@ -293,15 +595,29 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
 
         // Page object
         offsets[pageObj] = w.offset;
-        wsprintfA(buf,
-                  "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
-                  "/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
-                  pageObj, wPt, hPt, imageObj, contentObj);
+        if (opts.pageNumbers && fontObj > 0) {
+            wsprintfA(buf,
+                      "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+                      "/Resources << /XObject << /Im0 %d 0 R >> /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
+                      pageObj, pageW, pageH, imageObj, fontObj, contentObj);
+        } else {
+            wsprintfA(buf,
+                      "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+                      "/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
+                      pageObj, pageW, pageH, imageObj, contentObj);
+        }
         w.WriteStr(buf);
 
         // Content stream object
-        char contentStream[128] = {};
-        wsprintfA(contentStream, "q\n%d 0 0 %d 0 0 cm\n/Im0 Do\nQ\n", wPt, hPt);
+        char contentStream[256] = {};
+        if (opts.pageNumbers) {
+            int numX = (pageW > 64) ? (pageW - 52) : 6;
+            wsprintfA(contentStream,
+                      "q\n%d 0 0 %d %d %d cm\n/Im0 Do\nQ\nBT\n/F1 10 Tf\n0.35 0.35 0.35 rg\n%d 6 Td\n(%d / %d) Tj\nET\n",
+                      drawW, drawH, drawX, drawY, numX, pagesWritten, imageCount);
+        } else {
+            wsprintfA(contentStream, "q\n%d 0 0 %d %d %d cm\n/Im0 Do\nQ\n", drawW, drawH, drawX, drawY);
+        }
         DWORD contentLen = static_cast<DWORD>(StrLenA(contentStream));
 
         offsets[contentObj] = w.offset;
@@ -312,10 +628,19 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
 
         // Image XObject
         offsets[imageObj] = w.offset;
-        wsprintfA(buf,
-                  "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %u /Height %u "
-                  "/ColorSpace /DeviceRGB /BitsPerComponent 8 %s/Length %lu >>\nstream\n",
-                  imageObj, imgW, imgH, isJpeg ? "/Filter /DCTDecode " : "", imgLen);
+        if (isFlate) {
+            wsprintfA(buf,
+                      "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %u /Height %u "
+                      "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
+                      "/DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns %u >> "
+                      "/Length %lu >>\nstream\n",
+                      imageObj, imgW, imgH, imgW, imgLen);
+        } else {
+            wsprintfA(buf,
+                      "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %u /Height %u "
+                      "/ColorSpace /DeviceRGB /BitsPerComponent 8 %s/Length %lu >>\nstream\n",
+                      imageObj, imgW, imgH, isJpeg ? "/Filter /DCTDecode " : "", imgLen);
+        }
         w.WriteStr(buf);
         w.WriteRaw(imgBytes, imgLen);
         w.WriteStr("\nendstream\nendobj\n");
@@ -340,20 +665,48 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         wsprintfA(countBuf, "] /Count %d >>\nendobj\n", pagesWritten);
         w.WriteStr(countBuf);
 
+        // Info metadata object
+        int infoObj = nextObjId++;
+        offsets[infoObj] = w.offset;
+
+        const wchar_t* base = StrFindLast(outPdfPath, L'\\');
+        base = base ? (base + 1) : outPdfPath;
+        char titleUtf8[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, base, -1, titleUtf8, sizeof(titleUtf8) - 1, nullptr, nullptr);
+        char safeTitle[320] = {};
+        int tj = 0;
+        for (int ti = 0; titleUtf8[ti] != '\0' && tj + 2 < static_cast<int>(sizeof(safeTitle)); ++ti) {
+            char c = titleUtf8[ti];
+            if (c == '(' || c == ')' || c == '\\') {
+                safeTitle[tj++] = '\\';
+            }
+            safeTitle[tj++] = c;
+        }
+        safeTitle[tj] = '\0';
+
+        SYSTEMTIME st = {};
+        GetLocalTime(&st);
+        char infoBuf[512] = {};
+        wsprintfA(infoBuf,
+                  "%d 0 obj\n<< /Title (%s) /Creator (TigleI2P) /CreationDate (D:%04d%02d%02d%02d%02d%02d) >>\nendobj\n",
+                  infoObj, safeTitle, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        w.WriteStr(infoBuf);
+
         // Cross-reference table
-        DWORD xrefOffset = w.offset;
+        unsigned long long xrefOffset = w.offset;
         char hdr[64] = {};
         wsprintfA(hdr, "xref\n0 %d\n0000000000 65535 f \n", nextObjId);
         w.WriteStr(hdr);
 
         for (int id = 1; id < nextObjId; ++id) {
             char entry[32] = {};
-            wsprintfA(entry, "%010lu 00000 n \n", offsets[id]);
+            wsprintfA(entry, "%010I64u 00000 n \n", offsets[id]);
             w.WriteStr(entry);
         }
 
-        char trailer[128] = {};
-        wsprintfA(trailer, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n", nextObjId, xrefOffset);
+        char trailer[160] = {};
+        wsprintfA(trailer, "trailer\n<< /Size %d /Root 1 0 R /Info %d 0 R >>\nstartxref\n%I64u\n%%%%EOF\n",
+                  nextObjId, infoObj, xrefOffset);
         w.WriteStr(trailer);
     }
 
@@ -367,6 +720,68 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         return 0;
     }
     return pagesWritten;
+}
+
+HBITMAP CreateThumbnailBitmap(const wchar_t* imagePath, int boxW, int boxH, COLORREF bgColor) {
+    if (!imagePath || boxW <= 0 || boxH <= 0) return nullptr;
+
+    GdiPlusApi api;
+    if (!InitGdiPlus(&api) || !api.createFromHdc || !api.drawImageRectI || !api.deleteGraphics) {
+        ShutdownGdiPlus(&api);
+        return nullptr;
+    }
+
+    Gdiplus::GpImage* img = nullptr;
+    if (api.loadImage(imagePath, &img) != Gdiplus::Ok || !img) {
+        ShutdownGdiPlus(&api);
+        return nullptr;
+    }
+
+    ApplyExifOrientation(api, img);
+    UINT imgW = 0, imgH = 0;
+    api.getWidth(img, &imgW);
+    api.getHeight(img, &imgH);
+
+    HBITMAP hbm = nullptr;
+    if (imgW > 0 && imgH > 0) {
+        HDC hdcScreen = GetDC(nullptr);
+        if (hdcScreen) {
+            HDC hdcMem = CreateCompatibleDC(hdcScreen);
+            hbm = CreateCompatibleBitmap(hdcScreen, boxW, boxH);
+            if (hdcMem && hbm) {
+                HGDIOBJ oldBm = SelectObject(hdcMem, hbm);
+                RECT rc = { 0, 0, boxW, boxH };
+                HBRUSH hBr = CreateSolidBrush(bgColor);
+                FillRect(hdcMem, &rc, hBr);
+                DeleteObject(hBr);
+
+                int drawW = boxW;
+                int drawH = boxH;
+                if (static_cast<unsigned long long>(imgW) * boxH >= static_cast<unsigned long long>(boxW) * imgH) {
+                    drawH = static_cast<int>((static_cast<unsigned long long>(boxW) * imgH + imgW / 2) / imgW);
+                } else {
+                    drawW = static_cast<int>((static_cast<unsigned long long>(boxH) * imgW + imgH / 2) / imgH);
+                }
+                if (drawW < 1) drawW = 1;
+                if (drawH < 1) drawH = 1;
+                int dx = (boxW - drawW) / 2;
+                int dy = (boxH - drawH) / 2;
+
+                Gdiplus::GpGraphics* gfx = nullptr;
+                if (api.createFromHdc(hdcMem, &gfx) == Gdiplus::Ok && gfx) {
+                    api.drawImageRectI(gfx, img, dx, dy, drawW, drawH);
+                    api.deleteGraphics(gfx);
+                }
+                SelectObject(hdcMem, oldBm);
+            }
+            if (hdcMem) DeleteDC(hdcMem);
+            ReleaseDC(nullptr, hdcScreen);
+        }
+    }
+
+    api.disposeImage(img);
+    ShutdownGdiPlus(&api);
+    return hbm;
 }
 
 } // namespace TigleI2P

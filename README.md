@@ -4,13 +4,19 @@ Ultra-lightweight, zero-CRT native Win32/C++20 image-to-PDF converter.
 
 ## Features
 
-- **Drag-and-Drop GUI**: Drop `.png`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, or `.tif` images onto the window (or click **Add Images...**), reorder pages, pick quality, and export.
+- **Drag-and-Drop GUI**: Drop images or folders (sorted naturally via `StrCmpLogicalW`) onto the resizable, dark-mode-aware window, preview thumbnails, multi-select (`Ctrl+Click` / `Shift+Click`), sort (`A-Z`, `Date`, `Rev`), or use keyboard shortcuts (`Delete`, `Alt+Up/Down`, `Ctrl+O`, `Ctrl+S`).
+- **Smart Image Pipeline**:
+  - **EXIF Auto-Rotation**: Reads `PropertyTagOrientation` (`0x0112`) so phone photos appear upright.
+  - **Transparent PNG/GIF Compositing**: Draws RGBA images onto white before encoding.
+  - **Quality Modes**: `85%` (Default), `100%`, `75%`, `50%`, **Lossless** (compact `/FlateDecode` PNG `IDAT` stream), and **Keep Original JPEG** (zero-reencode `/DCTDecode` passthrough).
+- **Flexible Page Layout**:
+  - **Page Size**: `Fit Image`, `A4`, `Letter` with `Auto / Portrait / Landscape` orientation and `0 / 10 / 20 / 36 pt` margins.
+  - **DPI / Scaling**: `96 DPI`, `150 DPI`, `300 DPI`, or `Match 1st W` (uniform page width).
+  - **Extras**: Optional `Page #` (`/Helvetica` Type1 numbering), `Split` (1 PDF per image), `Open` after export, `Menu` (Explorer right-click integration), `/Info` metadata, and `TigleI2P.ini` persistence.
 - **CLI Support**:
-  - `TigleI2P.exe img1.png img2.jpg -o out.pdf`
-  - `TigleI2P.exe img1.png img2.jpg -q 100 -o out.pdf` (`85` default, `100`, `75`, `50`, or `lossless`)
-  - If `-o` is omitted, saves `<first_image>.pdf` automatically.
-- **Fit-to-Image Pages**: Each PDF page matches its image dimensions cleanly at 72 pt / 96 DPI.
-- **Minimal Footprint**: Standalone ~30 KB executable, zero CRT DLL dependencies (`/NODEFAULTLIB`), and on-demand `gdiplus.dll` loading.
+  - `TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144] [-d 96|150|300] [--uniform-width] [-n] [--split]`
+  - `TigleI2P.exe --install-context-menu` / `--uninstall-context-menu`
+- **Minimal Footprint**: Standalone ~32 KB executable, zero CRT DLL dependencies (`/NODEFAULTLIB`), 64-bit PDF offsets, and on-demand `gdiplus.dll` loading.
 
 ## Build
 
