@@ -110,7 +110,7 @@ void ShutdownGdiPlus(GdiPlusApi* api) {
 
 struct PdfStreamWriter {
     HANDLE hFile = INVALID_HANDLE_VALUE;
-    DWORD offset = 0;
+    unsigned long long offset = 0;
     bool ok = true;
 
     void WriteRaw(const void* data, DWORD len) {
@@ -232,7 +232,7 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
 
     // Reserve object slots: 1=Catalog, 2=Pages, then 3 objects per page (Page, Contents, Image)
     const int maxObjects = 2 + imageCount * 3;
-    auto* offsets = static_cast<DWORD*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (maxObjects + 1) * sizeof(DWORD)));
+    auto* offsets = static_cast<unsigned long long*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (maxObjects + 1) * sizeof(unsigned long long)));
     auto* pageIds = static_cast<int*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, imageCount * sizeof(int)));
     if (!offsets || !pageIds) {
         if (offsets) HeapFree(GetProcessHeap(), 0, offsets);
@@ -341,19 +341,19 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         w.WriteStr(countBuf);
 
         // Cross-reference table
-        DWORD xrefOffset = w.offset;
+        unsigned long long xrefOffset = w.offset;
         char hdr[64] = {};
         wsprintfA(hdr, "xref\n0 %d\n0000000000 65535 f \n", nextObjId);
         w.WriteStr(hdr);
 
         for (int id = 1; id < nextObjId; ++id) {
             char entry[32] = {};
-            wsprintfA(entry, "%010lu 00000 n \n", offsets[id]);
+            wsprintfA(entry, "%010I64u 00000 n \n", offsets[id]);
             w.WriteStr(entry);
         }
 
         char trailer[128] = {};
-        wsprintfA(trailer, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n", nextObjId, xrefOffset);
+        wsprintfA(trailer, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%I64u\n%%%%EOF\n", nextObjId, xrefOffset);
         w.WriteStr(trailer);
     }
 
