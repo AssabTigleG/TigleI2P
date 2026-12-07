@@ -28,6 +28,7 @@ using FnGdipCreateBitmapFromScan0 = Gdiplus::GpStatus(WINGDIPAPI*)(INT, INT, INT
 using FnGdipGetImageGraphicsContext = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, Gdiplus::GpGraphics**);
 using FnGdipGraphicsClear = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::ARGB);
 using FnGdipDrawImageRectI = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::GpImage*, INT, INT, INT, INT);
+using FnGdipSetInterpolationMode = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::InterpolationMode);
 using FnGdipDeleteGraphics = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*);
 using FnGdipCreateFromHDC = Gdiplus::GpStatus(WINGDIPAPI*)(HDC, Gdiplus::GpGraphics**);
 using FnGdipDisposeImage = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*);
@@ -53,6 +54,7 @@ struct GdiPlusApi {
     FnGdipGetImageGraphicsContext getGraphics = nullptr;
     FnGdipGraphicsClear graphicsClear = nullptr;
     FnGdipDrawImageRectI drawImageRectI = nullptr;
+    FnGdipSetInterpolationMode setInterp = nullptr;
     FnGdipDeleteGraphics deleteGraphics = nullptr;
     FnGdipCreateFromHDC createFromHdc = nullptr;
     FnGdipDisposeImage disposeImage = nullptr;
@@ -106,6 +108,7 @@ bool InitGdiPlus(GdiPlusApi* api) {
     api->getGraphics    = reinterpret_cast<FnGdipGetImageGraphicsContext>(GetProcAddress(api->dll, "GdipGetImageGraphicsContext"));
     api->graphicsClear  = reinterpret_cast<FnGdipGraphicsClear>(GetProcAddress(api->dll, "GdipGraphicsClear"));
     api->drawImageRectI = reinterpret_cast<FnGdipDrawImageRectI>(GetProcAddress(api->dll, "GdipDrawImageRectI"));
+    api->setInterp      = reinterpret_cast<FnGdipSetInterpolationMode>(GetProcAddress(api->dll, "GdipSetInterpolationMode"));
     api->deleteGraphics = reinterpret_cast<FnGdipDeleteGraphics>(GetProcAddress(api->dll, "GdipDeleteGraphics"));
     api->createFromHdc  = reinterpret_cast<FnGdipCreateFromHDC>(GetProcAddress(api->dll, "GdipCreateFromHDC"));
     api->disposeImage   = reinterpret_cast<FnGdipDisposeImage>(GetProcAddress(api->dll, "GdipDisposeImage"));
@@ -163,6 +166,52 @@ WORD ApplyExifOrientation(const GdiPlusApi& api, Gdiplus::GpImage* img) {
 
     HeapFree(GetProcessHeap(), 0, item);
     return orient;
+}
+
+Gdiplus::GpImage* DownscaleImageIfNeeded(const GdiPlusApi& api, Gdiplus::GpImage* img,
+                                           UINT* ioW, UINT* ioH, int maxDim) {
+    if (!img || maxDim <= 0 || !ioW || !ioH) return img;
+    UINT w = *ioW;
+    UINT h = *ioH;
+    if (w <= static_cast<UINT>(maxDim) && h <= static_cast<UINT>(maxDim)) return img;
+    if (!api.createBitmap || !api.getGraphics || !api.graphicsClear || !api.drawImageRectI || !api.deleteGraphics) {
+        return img;
+    }
+
+    UINT dstW = w;
+    UINT dstH = h;
+    if (w >= h) {
+        dstW = static_cast<UINT>(maxDim);
+        dstH = static_cast<UINT>((static_cast<unsigned long long>(maxDim) * h + w / 2) / w);
+    } else {
+        dstH = static_cast<UINT>(maxDim);
+        dstW = static_cast<UINT>((static_cast<unsigned long long>(maxDim) * w + h / 2) / h);
+    }
+    if (dstW < 1) dstW = 1;
+    if (dstH < 1) dstH = 1;
+
+    constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
+    Gdiplus::GpBitmap* scaled = nullptr;
+    if (api.createBitmap(static_cast<INT>(dstW), static_cast<INT>(dstH), 0, kFormat24bppRGB, nullptr, &scaled) != Gdiplus::Ok || !scaled) {
+        return img;
+    }
+
+    Gdiplus::GpGraphics* gfx = nullptr;
+    if (api.getGraphics(scaled, &gfx) == Gdiplus::Ok && gfx) {
+        api.graphicsClear(gfx, 0xFFFFFFFF);
+        if (api.setInterp) {
+            api.setInterp(gfx, Gdiplus::InterpolationModeHighQualityBicubic);
+        }
+        api.drawImageRectI(gfx, img, 0, 0, static_cast<INT>(dstW), static_cast<INT>(dstH));
+        api.deleteGraphics(gfx);
+        api.disposeImage(img);
+        *ioW = dstW;
+        *ioH = dstH;
+        return scaled;
+    }
+
+    api.disposeImage(scaled);
+    return img;
 }
 
 Gdiplus::GpImage* CompositeWhiteIfAlpha(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h) {
@@ -512,12 +561,16 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         bool isFlate = false;
 
         constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
-        if (imgW > 0 && imgH > 0 && comp == CompressionMode::JpegPassthrough &&
+        bool needDownscale = (opts.maxDimPx > 0 && (imgW > static_cast<UINT>(opts.maxDimPx) || imgH > static_cast<UINT>(opts.maxDimPx)));
+        if (imgW > 0 && imgH > 0 && !needDownscale && comp == CompressionMode::JpegPassthrough &&
             orient == 1 && origFmt == kFormat24bppRGB &&
             ReadRawJpegBytes(imagePaths[i], &imgBytes, &imgLen)) {
             isJpeg = true;
         } else if (imgW > 0 && imgH > 0) {
             img = CompositeWhiteIfAlpha(api, img, imgW, imgH);
+            if (needDownscale) {
+                img = DownscaleImageIfNeeded(api, img, &imgW, &imgH, opts.maxDimPx);
+            }
             if (comp == CompressionMode::LosslessFlate) {
                 if (EncodeImageLosslessFlate(api, img, imgW, imgH, &imgBytes, &imgLen)) {
                     isFlate = true;

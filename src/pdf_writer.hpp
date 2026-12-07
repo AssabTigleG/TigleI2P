@@ -30,6 +30,7 @@ struct PdfOptions {
     OrientationMode orientation = OrientationMode::Auto;
     int marginPt = 0;
     int targetDpi = 96;
+    int maxDimPx = 0; // 0 = Original
     bool uniformWidth = false;
     bool pageNumbers = false;
     PdfProgressFn progressFn = nullptr;
