@@ -55,6 +55,28 @@ struct ExportTask {
 };
 
 bool g_exporting = false;
+wchar_t g_lastDir[MAX_PATH] = {};
+
+bool GetIniPath(wchar_t* outPath, size_t outCount) {
+    DWORD len = GetModuleFileNameW(nullptr, outPath, static_cast<DWORD>(outCount));
+    if (len == 0 || len >= outCount) return false;
+    const wchar_t* lastSlash = TigleI2P::StrFindLast(outPath, L'\\');
+    if (!lastSlash) return false;
+    size_t idx = static_cast<size_t>((lastSlash + 1) - outPath);
+    TigleI2P::StrCopy(outPath + idx, outCount - idx, L"TigleI2P.ini");
+    return true;
+}
+
+void UpdateLastDirFromFile(const wchar_t* filePath) {
+    if (!filePath || filePath[0] == L'\0') return;
+    const wchar_t* lastSlash = TigleI2P::StrFindLast(filePath, L'\\');
+    if (!lastSlash) return;
+    size_t len = static_cast<size_t>(lastSlash - filePath);
+    if (len > 0 && len < MAX_PATH) {
+        for (size_t i = 0; i < len; ++i) g_lastDir[i] = filePath[i];
+        g_lastDir[len] = L'\0';
+    }
+}
 
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 const wchar_t* g_exportPtrs[kMaxImages] = {};
@@ -85,6 +107,50 @@ HWND g_hOrient = nullptr;
 HWND g_hMargin = nullptr;
 HWND g_hStatus = nullptr;
 HFONT g_hFont = nullptr;
+
+void LoadUiSettings() {
+    wchar_t ini[MAX_PATH] = {};
+    if (!GetIniPath(ini, MAX_PATH) || GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return;
+
+    auto setCombo = [&](HWND hCb, const wchar_t* key, int defVal) {
+        int val = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", key, defVal, ini));
+        int cnt = static_cast<int>(SendMessageW(hCb, CB_GETCOUNT, 0, 0));
+        if (val >= 0 && val < cnt) SendMessageW(hCb, CB_SETCURSEL, static_cast<WPARAM>(val), 0);
+    };
+    setCombo(g_hQuality,  L"Quality",     0);
+    setCombo(g_hPageSize, L"PageSize",    0);
+    setCombo(g_hOrient,   L"Orientation", 0);
+    setCombo(g_hMargin,   L"Margin",      0);
+    setCombo(g_hScale,    L"Scale",       0);
+
+    SendMessageW(g_hPageNum,   BM_SETCHECK, GetPrivateProfileIntW(L"TigleI2P", L"PageNum",   0, ini) ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_hSplit,     BM_SETCHECK, GetPrivateProfileIntW(L"TigleI2P", L"Split",     0, ini) ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_hOpenAfter, BM_SETCHECK, GetPrivateProfileIntW(L"TigleI2P", L"OpenAfter", 0, ini) ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    GetPrivateProfileStringW(L"TigleI2P", L"LastDir", L"", g_lastDir, MAX_PATH, ini);
+}
+
+void SaveUiSettings() {
+    wchar_t ini[MAX_PATH] = {};
+    if (!GetIniPath(ini, MAX_PATH)) return;
+
+    auto saveInt = [&](const wchar_t* key, int val) {
+        wchar_t buf[16] = {};
+        wsprintfW(buf, L"%d", val);
+        WritePrivateProfileStringW(L"TigleI2P", key, buf, ini);
+    };
+    saveInt(L"Quality",     static_cast<int>(SendMessageW(g_hQuality,  CB_GETCURSEL, 0, 0)));
+    saveInt(L"PageSize",    static_cast<int>(SendMessageW(g_hPageSize, CB_GETCURSEL, 0, 0)));
+    saveInt(L"Orientation", static_cast<int>(SendMessageW(g_hOrient,   CB_GETCURSEL, 0, 0)));
+    saveInt(L"Margin",      static_cast<int>(SendMessageW(g_hMargin,   CB_GETCURSEL, 0, 0)));
+    saveInt(L"Scale",       static_cast<int>(SendMessageW(g_hScale,    CB_GETCURSEL, 0, 0)));
+    saveInt(L"PageNum",     (SendMessageW(g_hPageNum,   BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
+    saveInt(L"Split",       (SendMessageW(g_hSplit,     BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
+    saveInt(L"OpenAfter",   (SendMessageW(g_hOpenAfter, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0);
+    if (g_lastDir[0] != L'\0') {
+        WritePrivateProfileStringW(L"TigleI2P", L"LastDir", g_lastDir, ini);
+    }
+}
 
 bool IsSupportedImageExt(const wchar_t* path) {
     const wchar_t* dot = TigleI2P::StrFindLast(path, L'.');
@@ -433,6 +499,7 @@ void OnAddImages(HWND hwnd) {
     ofn.lpstrFilter = L"Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = fileBuf;
     ofn.nMaxFile = kBufChars;
+    ofn.lpstrInitialDir = (g_lastDir[0] != L'\0') ? g_lastDir : nullptr;
     ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
 
     if (GetOpenFileNameW(&ofn)) {
@@ -441,8 +508,10 @@ void OnAddImages(HWND hwnd) {
         size_t firstLen = TigleI2P::StrLen(p);
         const wchar_t* next = p + firstLen + 1;
         if (*next == L'\0') {
+            UpdateLastDirFromFile(p);
             AddImagePath(p);
         } else {
+            TigleI2P::StrCopy(g_lastDir, MAX_PATH, p);
             while (*next != L'\0' && g_pathCount < kMaxImages) {
                 wchar_t full[MAX_PATH] = {};
                 wsprintfW(full, L"%s\\%s", p, next);
@@ -544,8 +613,10 @@ void OnExportPdf(HWND hwnd) {
         sfn.lpstrDefExt = L"pdf";
         sfn.lpstrFile = outPath;
         sfn.nMaxFile = MAX_PATH;
+        sfn.lpstrInitialDir = (g_lastDir[0] != L'\0') ? g_lastDir : nullptr;
         sfn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if (!GetSaveFileNameW(&sfn)) return;
+        UpdateLastDirFromFile(outPath);
     }
 
     auto* task = static_cast<ExportTask*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(ExportTask)));
@@ -767,6 +838,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             }
 
             DragAcceptFiles(hwnd, TRUE);
+            LoadUiSettings();
             LayoutControls(hwnd);
             return 0;
         }
@@ -893,6 +965,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         }
 
         case WM_DESTROY: {
+            SaveUiSettings();
             if (g_hPreviewBmp) {
                 DeleteObject(g_hPreviewBmp);
                 g_hPreviewBmp = nullptr;
