@@ -38,6 +38,7 @@ constexpr int IDC_SORT_NAME = 116;
 constexpr int IDC_SORT_DATE = 117;
 constexpr int IDC_SORT_REV  = 118;
 constexpr int IDC_PREVIEW   = 119;
+constexpr int IDC_OPENAFTER = 120;
 
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 const wchar_t* g_exportPtrs[kMaxImages] = {};
@@ -56,6 +57,7 @@ HWND g_hSortRev = nullptr;
 HWND g_hScale = nullptr;
 HWND g_hPageNum = nullptr;
 HWND g_hSplit = nullptr;
+HWND g_hOpenAfter = nullptr;
 HWND g_hPreview = nullptr;
 HBITMAP g_hPreviewBmp = nullptr;
 HWND g_hExp = nullptr;
@@ -526,6 +528,9 @@ void OnExportPdf(HWND hwnd) {
         base = base ? (base + 1) : outPath;
         wsprintfW(msg, L"Exported %d page%s to %s", pages, (pages == 1) ? L"" : L"s", base);
         SetWindowTextW(g_hStatus, msg);
+        if (SendMessageW(g_hOpenAfter, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            ShellExecuteW(nullptr, L"open", outPath, nullptr, nullptr, SW_SHOWNORMAL);
+        }
     } else {
         MessageBoxW(hwnd, L"Failed to export PDF. Check file permissions and image formats.",
                     L"TigleI2P Error", MB_ICONERROR | MB_OK);
@@ -569,14 +574,15 @@ void LayoutControls(HWND hwnd) {
 
     int expY = bottomY - S(36, dpi);
     int previewTop = pad + S(210, dpi);
-    int previewH = expY - S(32, dpi) - previewTop;
+    int previewH = expY - S(54, dpi) - previewTop;
     if (previewH >= S(40, dpi)) {
         MoveWindow(g_hPreview, sideX, previewTop, sideW, previewH, TRUE);
         ShowWindow(g_hPreview, SW_SHOW);
     } else {
         ShowWindow(g_hPreview, SW_HIDE);
     }
-    MoveWindow(g_hPageNum,  sideX, expY - S(26, dpi), S(52, dpi), S(22, dpi), TRUE);
+    MoveWindow(g_hOpenAfter, sideX, expY - S(48, dpi), sideW, S(20, dpi), TRUE);
+    MoveWindow(g_hPageNum,   sideX, expY - S(26, dpi), S(52, dpi), S(22, dpi), TRUE);
     MoveWindow(g_hSplit,    sideX + S(54, dpi), expY - S(26, dpi), S(50, dpi), S(22, dpi), TRUE);
     MoveWindow(g_hExp,      sideX, expY, sideW, S(30, dpi), TRUE);
 
@@ -689,6 +695,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Match 1st W"));
             SendMessageW(g_hScale, CB_SETCURSEL, 0, 0);
 
+            g_hOpenAfter = CreateWindowExW(0, L"BUTTON", L"Open After", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                           S(404, dpi), S(202, dpi), S(100, dpi), S(20, dpi),
+                                           hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_OPENAFTER)), hInst, nullptr);
             g_hPageNum = CreateWindowExW(0, L"BUTTON", L"Page #", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                          S(404, dpi), S(224, dpi), S(52, dpi), S(22, dpi),
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAGENUM)), hInst, nullptr);
@@ -711,7 +720,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
             HWND ctrls[] = { g_hList, g_hAdd, g_hUp, g_hDown, g_hRem, g_hClr, g_hSortAZ, g_hSortDate, g_hSortRev,
                              g_hQLbl, g_hQuality, g_hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale,
-                             g_hPageNum, g_hSplit, g_hExp, g_hStatus };
+                             g_hOpenAfter, g_hPageNum, g_hSplit, g_hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
             }
