@@ -12,10 +12,28 @@ enum class QualityMode {
     JpegPassthrough = 1
 };
 
+enum class PageSizePreset {
+    FitImage = 0,
+    A4 = 1,
+    Letter = 2
+};
+
+enum class OrientationMode {
+    Auto = 0,
+    Portrait = 1,
+    Landscape = 2
+};
+
+struct PdfOptions {
+    QualityMode quality = QualityMode::Jpeg85;
+    PageSizePreset pageSize = PageSizePreset::FitImage;
+    OrientationMode orientation = OrientationMode::Auto;
+    int marginPt = 0;
+};
+
 // Converts imagePaths[0..imageCount-1] into a multi-page PDF at outPdfPath.
-// Each page is sized to fit its image dimensions (72 pt / 96 DPI).
 // Returns the number of pages written, or 0 on failure.
 int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
-                       const wchar_t* outPdfPath, QualityMode quality);
+                       const wchar_t* outPdfPath, const PdfOptions& opts);
 
 } // namespace TigleI2P

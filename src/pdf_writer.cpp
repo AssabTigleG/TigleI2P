@@ -439,8 +439,9 @@ bool ExtractRawRgb24(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT 
 } // namespace
 
 int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
-                       const wchar_t* outPdfPath, QualityMode quality) {
+                       const wchar_t* outPdfPath, const PdfOptions& opts) {
     if (!imagePaths || imageCount <= 0 || !outPdfPath) return 0;
+    const QualityMode quality = opts.quality;
 
     GdiPlusApi api;
     if (!InitGdiPlus(&api)) return 0;
@@ -517,10 +518,45 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
             continue;
         }
 
-        int wPt = MulDiv(static_cast<int>(imgW), 72, 96);
-        int hPt = MulDiv(static_cast<int>(imgH), 72, 96);
-        if (wPt < 1) wPt = 1;
-        if (hPt < 1) hPt = 1;
+        int imgPtW = MulDiv(static_cast<int>(imgW), 72, 96);
+        int imgPtH = MulDiv(static_cast<int>(imgH), 72, 96);
+        if (imgPtW < 1) imgPtW = 1;
+        if (imgPtH < 1) imgPtH = 1;
+
+        int margin = (opts.marginPt >= 0 && opts.marginPt <= 144) ? opts.marginPt : 0;
+        int pageW = imgPtW + margin * 2;
+        int pageH = imgPtH + margin * 2;
+        int drawX = margin;
+        int drawY = margin;
+        int drawW = imgPtW;
+        int drawH = imgPtH;
+
+        if (opts.pageSize != PageSizePreset::FitImage) {
+            int baseW = (opts.pageSize == PageSizePreset::A4) ? 595 : 612;
+            int baseH = (opts.pageSize == PageSizePreset::A4) ? 842 : 792;
+            bool landscape = (opts.orientation == OrientationMode::Landscape) ||
+                             (opts.orientation == OrientationMode::Auto && imgW > imgH);
+            pageW = landscape ? baseH : baseW;
+            pageH = landscape ? baseW : baseH;
+
+            int availW = pageW - margin * 2;
+            int availH = pageH - margin * 2;
+            if (availW < 1) availW = 1;
+            if (availH < 1) availH = 1;
+
+            // Fit proportionally inside availW x availH
+            if (static_cast<unsigned long long>(imgW) * availH >= static_cast<unsigned long long>(availW) * imgH) {
+                drawW = availW;
+                drawH = static_cast<int>((static_cast<unsigned long long>(availW) * imgH + imgW / 2) / imgW);
+            } else {
+                drawH = availH;
+                drawW = static_cast<int>((static_cast<unsigned long long>(availH) * imgW + imgH / 2) / imgH);
+            }
+            if (drawW < 1) drawW = 1;
+            if (drawH < 1) drawH = 1;
+            drawX = (pageW - drawW) / 2;
+            drawY = (pageH - drawH) / 2;
+        }
 
         int pageObj = nextObjId++;
         int contentObj = nextObjId++;
@@ -534,12 +570,12 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         wsprintfA(buf,
                   "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
                   "/Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>\nendobj\n",
-                  pageObj, wPt, hPt, imageObj, contentObj);
+                  pageObj, pageW, pageH, imageObj, contentObj);
         w.WriteStr(buf);
 
         // Content stream object
         char contentStream[128] = {};
-        wsprintfA(contentStream, "q\n%d 0 0 %d 0 0 cm\n/Im0 Do\nQ\n", wPt, hPt);
+        wsprintfA(contentStream, "q\n%d 0 0 %d %d %d cm\n/Im0 Do\nQ\n", drawW, drawH, drawX, drawY);
         DWORD contentLen = static_cast<DWORD>(StrLenA(contentStream));
 
         offsets[contentObj] = w.offset;

@@ -26,12 +26,18 @@ constexpr int IDC_CLEAR     = 106;
 constexpr int IDC_QUALITY   = 107;
 constexpr int IDC_EXPORT    = 108;
 constexpr int IDC_STATUS    = 109;
+constexpr int IDC_PAGESIZE  = 110;
+constexpr int IDC_ORIENT    = 111;
+constexpr int IDC_MARGIN    = 112;
 
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 int g_pathCount = 0;
 
 HWND g_hList = nullptr;
 HWND g_hQuality = nullptr;
+HWND g_hPageSize = nullptr;
+HWND g_hOrient = nullptr;
+HWND g_hMargin = nullptr;
 HWND g_hStatus = nullptr;
 HFONT g_hFont = nullptr;
 
@@ -94,21 +100,35 @@ int RunCli(int argc, wchar_t** argv) {
     const wchar_t* inputs[kMaxImages] = {};
     int inputCount = 0;
     const wchar_t* outPdf = nullptr;
-    TigleI2P::QualityMode quality = TigleI2P::QualityMode::Jpeg85;
+    TigleI2P::PdfOptions opts;
 
     for (int i = 1; i < argc; ++i) {
         if ((TigleI2P::StrEqI(argv[i], L"-o") || TigleI2P::StrEqI(argv[i], L"/o")) && i + 1 < argc) {
             outPdf = argv[++i];
         } else if ((TigleI2P::StrEqI(argv[i], L"-q") || TigleI2P::StrEqI(argv[i], L"/q")) && i + 1 < argc) {
             bool ok = false;
-            quality = ParseQualityArg(argv[++i], &ok);
+            opts.quality = ParseQualityArg(argv[++i], &ok);
             if (!ok) {
                 WriteStdout(L"Invalid quality. Use: 100, 85, 75, 50, lossless, or passthrough.\r\n");
                 return 1;
             }
+        } else if ((TigleI2P::StrEqI(argv[i], L"-p") || TigleI2P::StrEqI(argv[i], L"/p")) && i + 1 < argc) {
+            const wchar_t* p = argv[++i];
+            if (TigleI2P::StrEqI(p, L"a4")) opts.pageSize = TigleI2P::PageSizePreset::A4;
+            else if (TigleI2P::StrEqI(p, L"letter")) opts.pageSize = TigleI2P::PageSizePreset::Letter;
+            else opts.pageSize = TigleI2P::PageSizePreset::FitImage;
+        } else if ((TigleI2P::StrEqI(argv[i], L"-r") || TigleI2P::StrEqI(argv[i], L"/r")) && i + 1 < argc) {
+            const wchar_t* r = argv[++i];
+            if (TigleI2P::StrEqI(r, L"portrait")) opts.orientation = TigleI2P::OrientationMode::Portrait;
+            else if (TigleI2P::StrEqI(r, L"landscape")) opts.orientation = TigleI2P::OrientationMode::Landscape;
+            else opts.orientation = TigleI2P::OrientationMode::Auto;
+        } else if ((TigleI2P::StrEqI(argv[i], L"-m") || TigleI2P::StrEqI(argv[i], L"/m")) && i + 1 < argc) {
+            bool ok = false;
+            int m = TigleI2P::ParseInt(argv[++i], &ok);
+            if (ok && m >= 0 && m <= 144) opts.marginPt = m;
         } else if (TigleI2P::StrEqI(argv[i], L"-h") || TigleI2P::StrEqI(argv[i], L"/h") ||
                    TigleI2P::StrEqI(argv[i], L"--help") || TigleI2P::StrEqI(argv[i], L"/?")) {
-            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough]\r\n");
+            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough] [-p fit|a4|letter] [-r auto|portrait|landscape] [-m 0..144]\r\n");
             return 0;
         } else if (inputCount < kMaxImages) {
             inputs[inputCount++] = argv[i];
@@ -126,7 +146,7 @@ int RunCli(int argc, wchar_t** argv) {
         outPdf = defaultOut;
     }
 
-    int pages = TigleI2P::BuildPdfFromImages(inputs, inputCount, outPdf, quality);
+    int pages = TigleI2P::BuildPdfFromImages(inputs, inputCount, outPdf, opts);
     if (pages <= 0) {
         WriteStdout(L"Failed to create PDF.\r\n");
         return 1;
@@ -233,14 +253,27 @@ void OnExportPdf(HWND hwnd) {
         TigleI2P::QualityMode::LosslessRgb,
         TigleI2P::QualityMode::JpegPassthrough
     };
-    TigleI2P::QualityMode mode = (sel >= 0 && sel < 6) ? kModes[sel] : TigleI2P::QualityMode::Jpeg85;
+    TigleI2P::PdfOptions opts;
+    opts.quality = (sel >= 0 && sel < 6) ? kModes[sel] : TigleI2P::QualityMode::Jpeg85;
+
+    int psSel = static_cast<int>(SendMessageW(g_hPageSize, CB_GETCURSEL, 0, 0));
+    opts.pageSize = (psSel == 1) ? TigleI2P::PageSizePreset::A4 :
+                    (psSel == 2) ? TigleI2P::PageSizePreset::Letter : TigleI2P::PageSizePreset::FitImage;
+
+    int orSel = static_cast<int>(SendMessageW(g_hOrient, CB_GETCURSEL, 0, 0));
+    opts.orientation = (orSel == 1) ? TigleI2P::OrientationMode::Portrait :
+                       (orSel == 2) ? TigleI2P::OrientationMode::Landscape : TigleI2P::OrientationMode::Auto;
+
+    int mgSel = static_cast<int>(SendMessageW(g_hMargin, CB_GETCURSEL, 0, 0));
+    static const int kMargins[] = { 0, 10, 20, 36 };
+    opts.marginPt = (mgSel >= 0 && mgSel < 4) ? kMargins[mgSel] : 0;
 
     const wchar_t* ptrs[kMaxImages] = {};
     for (int i = 0; i < g_pathCount; ++i) {
         ptrs[i] = g_paths[i];
     }
 
-    int pages = TigleI2P::BuildPdfFromImages(ptrs, g_pathCount, outPath, mode);
+    int pages = TigleI2P::BuildPdfFromImages(ptrs, g_pathCount, outPath, opts);
     if (pages > 0) {
         wchar_t msg[384] = {};
         const wchar_t* base = TigleI2P::StrFindLast(outPath, L'\\');
@@ -290,11 +323,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CLEAR)), hInst, nullptr);
 
             HWND hQLbl = CreateWindowExW(0, L"STATIC", L"Quality:", WS_CHILD | WS_VISIBLE,
-                                         S(12, dpi), S(294, dpi), S(54, dpi), S(22, dpi),
+                                         S(12, dpi), S(292, dpi), S(50, dpi), S(22, dpi),
                                          hwnd, nullptr, hInst, nullptr);
             g_hQuality = CreateWindowExW(0, L"COMBOBOX", nullptr,
                                          WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
-                                         S(70, dpi), S(290, dpi), S(150, dpi), S(140, dpi),
+                                         S(64, dpi), S(288, dpi), S(142, dpi), S(140, dpi),
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_QUALITY)), hInst, nullptr);
 
             SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"85% (Default)"));
@@ -305,8 +338,39 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Keep Original JPEG"));
             SendMessageW(g_hQuality, CB_SETCURSEL, 0, 0);
 
+            HWND hPLbl = CreateWindowExW(0, L"STATIC", L"Page:", WS_CHILD | WS_VISIBLE,
+                                         S(216, dpi), S(292, dpi), S(38, dpi), S(22, dpi),
+                                         hwnd, nullptr, hInst, nullptr);
+            g_hPageSize = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                                          WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                          S(256, dpi), S(288, dpi), S(88, dpi), S(120, dpi),
+                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAGESIZE)), hInst, nullptr);
+            SendMessageW(g_hPageSize, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Fit Image"));
+            SendMessageW(g_hPageSize, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"A4"));
+            SendMessageW(g_hPageSize, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Letter"));
+            SendMessageW(g_hPageSize, CB_SETCURSEL, 0, 0);
+
+            g_hOrient = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                                        WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                        S(350, dpi), S(288, dpi), S(82, dpi), S(120, dpi),
+                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_ORIENT)), hInst, nullptr);
+            SendMessageW(g_hOrient, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto"));
+            SendMessageW(g_hOrient, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Portrait"));
+            SendMessageW(g_hOrient, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Landscape"));
+            SendMessageW(g_hOrient, CB_SETCURSEL, 0, 0);
+
+            g_hMargin = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                                        WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                        S(438, dpi), S(288, dpi), S(68, dpi), S(120, dpi),
+                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_MARGIN)), hInst, nullptr);
+            SendMessageW(g_hMargin, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"0 pt"));
+            SendMessageW(g_hMargin, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"10 pt"));
+            SendMessageW(g_hMargin, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"20 pt"));
+            SendMessageW(g_hMargin, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"36 pt"));
+            SendMessageW(g_hMargin, CB_SETCURSEL, 0, 0);
+
             HWND hExp = CreateWindowExW(0, L"BUTTON", L"Export PDF...", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                        S(384, dpi), S(288, dpi), S(120, dpi), S(30, dpi),
+                                        S(404, dpi), S(250, dpi), S(100, dpi), S(30, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EXPORT)), hInst, nullptr);
 
             g_hStatus = CreateWindowExW(0, L"STATIC", L"Drop images here or click Add Images...",
@@ -314,7 +378,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         S(12, dpi), S(328, dpi), S(492, dpi), S(20, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
 
-            HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hQLbl, g_hQuality, hExp, g_hStatus };
+            HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hQLbl, g_hQuality,
+                             hPLbl, g_hPageSize, g_hOrient, g_hMargin, hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
             }
