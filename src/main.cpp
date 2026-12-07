@@ -50,6 +50,8 @@ constexpr int IDC_CTXMENU   = 121;
 constexpr int IDC_QUALSLIDE = 122;
 constexpr int IDC_QUALVAL   = 123;
 
+constexpr UINT_PTR PREVIEW_RESIZE_TIMER = 2;
+
 constexpr UINT WM_APP_PROGRESS = WM_APP + 10;
 constexpr UINT WM_APP_DONE     = WM_APP + 11;
 
@@ -766,51 +768,94 @@ void LayoutControls(HWND hwnd) {
     if (dpi <= 0) dpi = 96;
 
     int pad = S(12, dpi);
-    int sideW = S(124, dpi);
-    int sideX = w - pad - sideW;
-    int listW = sideX - pad * 2;
-    int bottomY = h - S(68, dpi);
-    int listH = bottomY - pad - S(8, dpi);
-    if (listW < S(120, dpi)) listW = S(120, dpi);
+    int gap = S(8, dpi);
+    int statusH = S(20, dpi);
+    int bottomBarH = S(64, dpi);
+    int contentBottom = h - pad - statusH - gap - bottomBarH;
+
+    // Right pane gets ~38% of width (clamped 270..420 px at 96 DPI) for a large preview
+    int rightW = (w * 38) / 100;
+    if (rightW < S(270, dpi)) rightW = S(270, dpi);
+    if (rightW > S(420, dpi)) rightW = S(420, dpi);
+    int rightX = w - pad - rightW;
+    int listW = rightX - pad - gap;
+    if (listW < S(180, dpi)) listW = S(180, dpi);
+
+    int listH = contentBottom - pad;
     if (listH < S(120, dpi)) listH = S(120, dpi);
 
-    MoveWindow(g_hList, pad, pad, listW, listH, TRUE);
+    // Right pane vertical stack (bottom-up for controls, remaining top space for Preview)
+    int expH = S(32, dpi);
+    int expY = contentBottom - expH;
+    int chkH = S(20, dpi);
+    int chkRow2Y = expY - gap - chkH;
+    int chkRow1Y = chkRow2Y - S(22, dpi);
+    int btnH = S(26, dpi);
+    int btnRow2Y = chkRow1Y - gap - btnH;
+    int btnRow1Y = btnRow2Y - S(4, dpi) - btnH;
+    int previewH = btnRow1Y - gap - pad;
+    if (previewH < S(60, dpi)) previewH = S(60, dpi);
 
-    MoveWindow(g_hAdd,      sideX, pad,               sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hUp,       sideX, pad + S(32, dpi),  sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hDown,     sideX, pad + S(62, dpi),  sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hRem,      sideX, pad + S(92, dpi),  sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hClr,      sideX, pad + S(122, dpi), sideW, S(26, dpi), TRUE);
-    MoveWindow(g_hSortAZ,   sideX, pad + S(152, dpi), S(38, dpi), S(24, dpi), TRUE);
-    MoveWindow(g_hSortDate, sideX + S(42, dpi), pad + S(152, dpi), S(42, dpi), S(24, dpi), TRUE);
-    MoveWindow(g_hSortRev,  sideX + S(88, dpi), pad + S(152, dpi), S(36, dpi), S(24, dpi), TRUE);
-    MoveWindow(g_hScale,    sideX, pad + S(182, dpi), sideW, S(120, dpi), TRUE);
+    HDWP hdwp = BeginDeferWindowPos(22);
+    auto place = [&](HWND ctrl, int x, int y, int cw, int ch) {
+        if (hdwp && ctrl) {
+            hdwp = DeferWindowPos(hdwp, ctrl, nullptr, x, y, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    };
 
-    int expY = bottomY - S(36, dpi);
-    int previewTop = pad + S(210, dpi);
-    int previewH = expY - S(56, dpi) - previewTop;
-    if (previewH >= S(40, dpi)) {
-        MoveWindow(g_hPreview, sideX, previewTop, sideW, previewH, TRUE);
-        ShowWindow(g_hPreview, SW_SHOW);
-    } else {
-        ShowWindow(g_hPreview, SW_HIDE);
+    place(g_hList, pad, pad, listW, listH);
+    place(g_hPreview, rightX, pad, rightW, previewH);
+
+    // Action row 1: Add Images... | Remove | Clear
+    int addW = (rightW - gap * 2) * 44 / 100;
+    int remW = (rightW - gap * 2 - addW) / 2;
+    int clrW = rightW - gap * 2 - addW - remW;
+    place(g_hAdd, rightX, btnRow1Y, addW, btnH);
+    place(g_hRem, rightX + addW + gap, btnRow1Y, remW, btnH);
+    place(g_hClr, rightX + addW + gap + remW + gap, btnRow1Y, clrW, btnH);
+
+    // Action row 2: Up | Down | A-Z | Date | Rev
+    int miniGap = S(4, dpi);
+    int uW = (rightW - miniGap * 4) / 5;
+    int revW = rightW - (uW + miniGap) * 4;
+    place(g_hUp,       rightX,                    btnRow2Y, uW, btnH);
+    place(g_hDown,     rightX + (uW + miniGap),   btnRow2Y, uW, btnH);
+    place(g_hSortAZ,   rightX + (uW + miniGap)*2, btnRow2Y, uW, btnH);
+    place(g_hSortDate, rightX + (uW + miniGap)*3, btnRow2Y, uW, btnH);
+    place(g_hSortRev,  rightX + (uW + miniGap)*4, btnRow2Y, revW, btnH);
+
+    // Checkboxes 2x2 grid
+    int halfW = (rightW - gap) / 2;
+    place(g_hOpenAfter, rightX,              chkRow1Y, halfW, chkH);
+    place(g_hCtxMenu,   rightX + halfW + gap, chkRow1Y, rightW - halfW - gap, chkH);
+    place(g_hPageNum,   rightX,              chkRow2Y, halfW, chkH);
+    place(g_hSplit,     rightX + halfW + gap, chkRow2Y, rightW - halfW - gap, chkH);
+
+    place(g_hExp, rightX, expY, rightW, expH);
+
+    // Bottom settings bar (2 clean rows spanning full width)
+    int row1Y = contentBottom + gap;
+    int row2Y = row1Y + S(32, dpi);
+    int cbH = S(140, dpi);
+
+    place(g_hQLbl,       pad,               row1Y + S(4, dpi), S(52, dpi), S(20, dpi));
+    place(g_hQuality,    pad + S(54, dpi),  row1Y,             S(136, dpi), cbH);
+    int sliderW = w - pad * 2 - S(54 + 136 + 8 + 44, dpi);
+    if (sliderW < S(120, dpi)) sliderW = S(120, dpi);
+    place(g_hQualSlider, pad + S(198, dpi), row1Y + S(1, dpi), sliderW, S(24, dpi));
+    place(g_hQualVal,    w - pad - S(40, dpi), row1Y + S(4, dpi), S(40, dpi), S(20, dpi));
+
+    place(g_hPLbl,     pad,               row2Y + S(4, dpi), S(52, dpi), S(20, dpi));
+    place(g_hPageSize, pad + S(54, dpi),  row2Y,             S(100, dpi), cbH);
+    place(g_hOrient,   pad + S(162, dpi), row2Y,             S(96, dpi), cbH);
+    place(g_hMargin,   pad + S(266, dpi), row2Y,             S(74, dpi), cbH);
+    place(g_hScale,    pad + S(348, dpi), row2Y,             S(110, dpi), cbH);
+
+    place(g_hStatus,   pad, h - pad - statusH + S(2, dpi), w - pad * 2, statusH);
+
+    if (hdwp) {
+        EndDeferWindowPos(hdwp);
     }
-    MoveWindow(g_hOpenAfter, sideX, expY - S(48, dpi), S(60, dpi), S(20, dpi), TRUE);
-    MoveWindow(g_hCtxMenu,   sideX + S(62, dpi), expY - S(48, dpi), S(62, dpi), S(20, dpi), TRUE);
-    MoveWindow(g_hPageNum,   sideX, expY - S(26, dpi), S(64, dpi), S(22, dpi), TRUE);
-    MoveWindow(g_hSplit,     sideX + S(66, dpi), expY - S(26, dpi), S(58, dpi), S(22, dpi), TRUE);
-    MoveWindow(g_hExp,       sideX, expY, sideW, S(30, dpi), TRUE);
-
-    MoveWindow(g_hQLbl,       pad,                bottomY + S(4, dpi), S(48, dpi),  S(22, dpi), TRUE);
-    MoveWindow(g_hQuality,    pad + S(50, dpi),   bottomY,             S(112, dpi), S(120, dpi), TRUE);
-    MoveWindow(g_hQualSlider, pad + S(166, dpi),  bottomY + S(1, dpi), S(104, dpi), S(24, dpi), TRUE);
-    MoveWindow(g_hQualVal,    pad + S(272, dpi),  bottomY + S(4, dpi), S(38, dpi),  S(22, dpi), TRUE);
-    MoveWindow(g_hPLbl,       pad + S(316, dpi),  bottomY + S(4, dpi), S(36, dpi),  S(22, dpi), TRUE);
-    MoveWindow(g_hPageSize,   pad + S(354, dpi),  bottomY,             S(78, dpi),  S(120, dpi), TRUE);
-    MoveWindow(g_hOrient,     pad + S(436, dpi),  bottomY,             S(76, dpi),  S(120, dpi), TRUE);
-    MoveWindow(g_hMargin,     pad + S(516, dpi),  bottomY,             S(60, dpi),  S(120, dpi), TRUE);
-
-    MoveWindow(g_hStatus,   pad, h - S(28, dpi), w - pad * 2, S(20, dpi), TRUE);
 }
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
@@ -840,10 +885,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             g_hAdd = CreateWindowExW(0, L"BUTTON", L"Add Images...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                                        S(404, dpi), S(12, dpi), S(100, dpi), S(28, dpi),
                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_ADD)), hInst, nullptr);
-            g_hUp = CreateWindowExW(0, L"BUTTON", L"Move Up", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                      S(404, dpi), S(44, dpi), S(100, dpi), S(26, dpi),
+            g_hUp = CreateWindowExW(0, L"BUTTON", L"Up", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                      0, 0, 10, 10,
                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_UP)), hInst, nullptr);
-            g_hDown = CreateWindowExW(0, L"BUTTON", L"Move Down", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            g_hDown = CreateWindowExW(0, L"BUTTON", L"Down", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                                         S(404, dpi), S(74, dpi), S(100, dpi), S(26, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_DOWN)), hInst, nullptr);
             g_hRem = CreateWindowExW(0, L"BUTTON", L"Remove", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
@@ -929,20 +974,20 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hScale, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Match 1st W"));
             SendMessageW(g_hScale, CB_SETCURSEL, 0, 0);
 
-            g_hOpenAfter = CreateWindowExW(0, L"BUTTON", L"Open", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                           S(404, dpi), S(202, dpi), S(54, dpi), S(20, dpi),
+            g_hOpenAfter = CreateWindowExW(0, L"BUTTON", L"Open After", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                           0, 0, 10, 10,
                                            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_OPENAFTER)), hInst, nullptr);
-            g_hCtxMenu = CreateWindowExW(0, L"BUTTON", L"Menu", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                         S(458, dpi), S(202, dpi), S(52, dpi), S(20, dpi),
+            g_hCtxMenu = CreateWindowExW(0, L"BUTTON", L"Context Menu", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                         0, 0, 10, 10,
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CTXMENU)), hInst, nullptr);
-            g_hPageNum = CreateWindowExW(0, L"BUTTON", L"Page #", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                         S(404, dpi), S(224, dpi), S(52, dpi), S(22, dpi),
+            g_hPageNum = CreateWindowExW(0, L"BUTTON", L"Page Numbers", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                         0, 0, 10, 10,
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAGENUM)), hInst, nullptr);
             g_hPreview = CreateWindowExW(WS_EX_STATICEDGE, L"STATIC", nullptr,
                                          WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE,
-                                         S(404, dpi), S(222, dpi), S(104, dpi), S(90, dpi),
+                                         0, 0, 10, 10,
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PREVIEW)), hInst, nullptr);
-            g_hSplit = CreateWindowExW(0, L"BUTTON", L"Split", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+            g_hSplit = CreateWindowExW(0, L"BUTTON", L"Split 1:1", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                        S(458, dpi), S(224, dpi), S(50, dpi), S(22, dpi),
                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SPLIT)), hInst, nullptr);
 
@@ -992,6 +1037,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 
         case WM_SIZE: {
             LayoutControls(hwnd);
+            SetTimer(hwnd, PREVIEW_RESIZE_TIMER, 60, nullptr);
+            return 0;
+        }
+
+        case WM_TIMER: {
+            if (wParam == PREVIEW_RESIZE_TIMER) {
+                KillTimer(hwnd, PREVIEW_RESIZE_TIMER);
+                UpdatePreview();
+            }
             return 0;
         }
 
@@ -999,8 +1053,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             int dpi = static_cast<int>(GetDpiForSystem());
             if (dpi <= 0) dpi = 96;
-            mmi->ptMinTrackSize.x = S(616, dpi);
-            mmi->ptMinTrackSize.y = S(420, dpi);
+            mmi->ptMinTrackSize.x = S(680, dpi);
+            mmi->ptMinTrackSize.y = S(460, dpi);
             return 0;
         }
 
@@ -1240,8 +1294,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     int dpi = static_cast<int>(GetDpiForSystem());
     if (dpi <= 0) dpi = 96;
-    RECT wr = { 0, 0, S(610, dpi), S(440, dpi) };
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    RECT wr = { 0, 0, S(820, dpi), S(520, dpi) };
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
 
     HWND hwnd = CreateWindowExW(0, MAIN_CLASS, L"TigleI2P — Image to PDF", style,
