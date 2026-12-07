@@ -34,6 +34,9 @@ constexpr int IDC_MARGIN    = 112;
 constexpr int IDC_SCALE     = 113;
 constexpr int IDC_PAGENUM   = 114;
 constexpr int IDC_SPLIT     = 115;
+constexpr int IDC_SORT_NAME = 116;
+constexpr int IDC_SORT_DATE = 117;
+constexpr int IDC_SORT_REV  = 118;
 
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 const wchar_t* g_exportPtrs[kMaxImages] = {};
@@ -254,6 +257,32 @@ void SortPathRangeNatural(int startIdx, int endIdx) {
     }
 }
 
+void SortByDate() {
+    FILETIME times[kMaxImages] = {};
+    for (int i = 0; i < g_pathCount; ++i) {
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (GetFileAttributesExW(g_paths[i], GetFileExInfoStandard, &fad)) {
+            times[i] = fad.ftLastWriteTime;
+        }
+    }
+    for (int i = 0; i < g_pathCount; ++i) {
+        for (int j = i + 1; j < g_pathCount; ++j) {
+            if (CompareFileTime(&times[i], &times[j]) > 0) {
+                FILETIME tmp = times[i];
+                times[i] = times[j];
+                times[j] = tmp;
+                SwapPaths(i, j);
+            }
+        }
+    }
+}
+
+void ReversePaths() {
+    for (int i = 0, j = g_pathCount - 1; i < j; ++i, --j) {
+        SwapPaths(i, j);
+    }
+}
+
 void ScanFolderRecursive(const wchar_t* folder) {
     if (!folder || g_pathCount >= kMaxImages) return;
     wchar_t pattern[MAX_PATH] = {};
@@ -430,17 +459,27 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         S(404, dpi), S(12, dpi), S(100, dpi), S(28, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_ADD)), hInst, nullptr);
             HWND hUp = CreateWindowExW(0, L"BUTTON", L"Move Up", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                       S(404, dpi), S(48, dpi), S(100, dpi), S(28, dpi),
+                                       S(404, dpi), S(44, dpi), S(100, dpi), S(26, dpi),
                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_UP)), hInst, nullptr);
             HWND hDown = CreateWindowExW(0, L"BUTTON", L"Move Down", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                         S(404, dpi), S(84, dpi), S(100, dpi), S(28, dpi),
+                                         S(404, dpi), S(74, dpi), S(100, dpi), S(26, dpi),
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_DOWN)), hInst, nullptr);
             HWND hRem = CreateWindowExW(0, L"BUTTON", L"Remove", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                        S(404, dpi), S(120, dpi), S(100, dpi), S(28, dpi),
+                                        S(404, dpi), S(104, dpi), S(100, dpi), S(26, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_REMOVE)), hInst, nullptr);
             HWND hClr = CreateWindowExW(0, L"BUTTON", L"Clear", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                        S(404, dpi), S(156, dpi), S(100, dpi), S(28, dpi),
+                                        S(404, dpi), S(134, dpi), S(100, dpi), S(26, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CLEAR)), hInst, nullptr);
+
+            HWND hSortAZ = CreateWindowExW(0, L"BUTTON", L"A-Z", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                           S(404, dpi), S(164, dpi), S(32, dpi), S(24, dpi),
+                                           hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_NAME)), hInst, nullptr);
+            HWND hSortDate = CreateWindowExW(0, L"BUTTON", L"Date", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                             S(438, dpi), S(164, dpi), S(34, dpi), S(24, dpi),
+                                             hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_DATE)), hInst, nullptr);
+            HWND hSortRev = CreateWindowExW(0, L"BUTTON", L"Rev", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                            S(474, dpi), S(164, dpi), S(30, dpi), S(24, dpi),
+                                            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_REV)), hInst, nullptr);
 
             HWND hQLbl = CreateWindowExW(0, L"STATIC", L"Quality:", WS_CHILD | WS_VISIBLE,
                                          S(12, dpi), S(292, dpi), S(50, dpi), S(22, dpi),
@@ -515,8 +554,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                         S(12, dpi), S(328, dpi), S(492, dpi), S(20, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
 
-            HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hQLbl, g_hQuality,
-                             hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale, g_hPageNum, g_hSplit, hExp, g_hStatus };
+            HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hSortAZ, hSortDate, hSortRev,
+                             hQLbl, g_hQuality, hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale,
+                             g_hPageNum, g_hSplit, hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
             }
@@ -582,6 +622,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                     g_pathCount = 0;
                     g_skippedDuplicates = 0;
                     RefreshListBox(-1);
+                    break;
+                case IDC_SORT_NAME:
+                    SortPathRangeNatural(0, g_pathCount);
+                    RefreshListBox(0);
+                    break;
+                case IDC_SORT_DATE:
+                    SortByDate();
+                    RefreshListBox(0);
+                    break;
+                case IDC_SORT_REV:
+                    ReversePaths();
+                    RefreshListBox(0);
                     break;
                 case IDC_EXPORT:
                     OnExportPdf(hwnd);
