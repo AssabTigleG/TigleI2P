@@ -39,4 +39,7 @@ struct PdfOptions {
 int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
                        const wchar_t* outPdfPath, const PdfOptions& opts);
 
+// Renders a scaled thumbnail HBITMAP (caller owns via DeleteObject) with bgColor background.
+HBITMAP CreateThumbnailBitmap(const wchar_t* imagePath, int boxW, int boxH, COLORREF bgColor);
+
 } // namespace TigleI2P

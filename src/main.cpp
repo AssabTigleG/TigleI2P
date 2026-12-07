@@ -37,6 +37,7 @@ constexpr int IDC_SPLIT     = 115;
 constexpr int IDC_SORT_NAME = 116;
 constexpr int IDC_SORT_DATE = 117;
 constexpr int IDC_SORT_REV  = 118;
+constexpr int IDC_PREVIEW   = 119;
 
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 const wchar_t* g_exportPtrs[kMaxImages] = {};
@@ -55,6 +56,8 @@ HWND g_hSortRev = nullptr;
 HWND g_hScale = nullptr;
 HWND g_hPageNum = nullptr;
 HWND g_hSplit = nullptr;
+HWND g_hPreview = nullptr;
+HBITMAP g_hPreviewBmp = nullptr;
 HWND g_hExp = nullptr;
 HWND g_hQLbl = nullptr;
 HWND g_hQuality = nullptr;
@@ -230,6 +233,29 @@ void UpdateStatusCount() {
 int g_selItems[kMaxImages] = {};
 void SwapPaths(int a, int b);
 
+void UpdatePreview() {
+    if (!g_hPreview) return;
+    if (g_hPreviewBmp) {
+        SendMessageW(g_hPreview, STM_SETIMAGE, IMAGE_BITMAP, 0);
+        DeleteObject(g_hPreviewBmp);
+        g_hPreviewBmp = nullptr;
+    }
+
+    int sel = -1;
+    int count = static_cast<int>(SendMessageW(g_hList, LB_GETSELCOUNT, 0, 0));
+    if (count > 0) {
+        SendMessageW(g_hList, LB_GETSELITEMS, 1, reinterpret_cast<LPARAM>(&sel));
+    }
+    if (sel >= 0 && sel < g_pathCount) {
+        RECT prc = {};
+        GetClientRect(g_hPreview, &prc);
+        if (prc.right > 4 && prc.bottom > 4) {
+            g_hPreviewBmp = TigleI2P::CreateThumbnailBitmap(g_paths[sel], prc.right, prc.bottom, GetSysColor(COLOR_WINDOW));
+            SendMessageW(g_hPreview, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(g_hPreviewBmp));
+        }
+    }
+}
+
 void RefreshListBox(int selectIdx) {
     SendMessageW(g_hList, LB_RESETCONTENT, 0, 0);
     for (int i = 0; i < g_pathCount; ++i) {
@@ -239,6 +265,7 @@ void RefreshListBox(int selectIdx) {
         SendMessageW(g_hList, LB_SETSEL, TRUE, static_cast<LPARAM>(selectIdx));
     }
     UpdateStatusCount();
+    UpdatePreview();
 }
 
 void MoveSelectedUp() {
@@ -541,6 +568,14 @@ void LayoutControls(HWND hwnd) {
     MoveWindow(g_hScale,    sideX, pad + S(182, dpi), sideW, S(120, dpi), TRUE);
 
     int expY = bottomY - S(36, dpi);
+    int previewTop = pad + S(210, dpi);
+    int previewH = expY - S(32, dpi) - previewTop;
+    if (previewH >= S(40, dpi)) {
+        MoveWindow(g_hPreview, sideX, previewTop, sideW, previewH, TRUE);
+        ShowWindow(g_hPreview, SW_SHOW);
+    } else {
+        ShowWindow(g_hPreview, SW_HIDE);
+    }
     MoveWindow(g_hPageNum,  sideX, expY - S(26, dpi), S(52, dpi), S(22, dpi), TRUE);
     MoveWindow(g_hSplit,    sideX + S(54, dpi), expY - S(26, dpi), S(50, dpi), S(22, dpi), TRUE);
     MoveWindow(g_hExp,      sideX, expY, sideW, S(30, dpi), TRUE);
@@ -657,6 +692,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             g_hPageNum = CreateWindowExW(0, L"BUTTON", L"Page #", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                          S(404, dpi), S(224, dpi), S(52, dpi), S(22, dpi),
                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAGENUM)), hInst, nullptr);
+            g_hPreview = CreateWindowExW(WS_EX_STATICEDGE, L"STATIC", nullptr,
+                                         WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE,
+                                         S(404, dpi), S(222, dpi), S(104, dpi), S(90, dpi),
+                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PREVIEW)), hInst, nullptr);
             g_hSplit = CreateWindowExW(0, L"BUTTON", L"Split", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                        S(458, dpi), S(224, dpi), S(50, dpi), S(22, dpi),
                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SPLIT)), hInst, nullptr);
@@ -724,6 +763,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             int id = LOWORD(wParam);
 
             switch (id) {
+                case IDC_LIST:
+                    if (HIWORD(wParam) == LBN_SELCHANGE) {
+                        UpdatePreview();
+                    }
+                    break;
                 case IDC_ADD:
                     OnAddImages(hwnd);
                     break;
@@ -761,6 +805,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         }
 
         case WM_DESTROY: {
+            if (g_hPreviewBmp) {
+                DeleteObject(g_hPreviewBmp);
+                g_hPreviewBmp = nullptr;
+            }
             if (g_hFont) {
                 DeleteObject(g_hFont);
                 g_hFont = nullptr;
@@ -827,7 +875,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     int dpi = static_cast<int>(GetDpiForSystem());
     if (dpi <= 0) dpi = 96;
-    RECT wr = { 0, 0, S(520, dpi), S(360, dpi) };
+    RECT wr = { 0, 0, S(520, dpi), S(430, dpi) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
 

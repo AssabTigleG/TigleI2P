@@ -29,6 +29,7 @@ using FnGdipGetImageGraphicsContext = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::Gp
 using FnGdipGraphicsClear = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::ARGB);
 using FnGdipDrawImageRectI = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::GpImage*, INT, INT, INT, INT);
 using FnGdipDeleteGraphics = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*);
+using FnGdipCreateFromHDC = Gdiplus::GpStatus(WINGDIPAPI*)(HDC, Gdiplus::GpGraphics**);
 using FnGdipDisposeImage = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*);
 
 struct GdiPlusApi {
@@ -53,6 +54,7 @@ struct GdiPlusApi {
     FnGdipGraphicsClear graphicsClear = nullptr;
     FnGdipDrawImageRectI drawImageRectI = nullptr;
     FnGdipDeleteGraphics deleteGraphics = nullptr;
+    FnGdipCreateFromHDC createFromHdc = nullptr;
     FnGdipDisposeImage disposeImage = nullptr;
     CLSID jpegClsid = {};
     CLSID pngClsid = {};
@@ -105,6 +107,7 @@ bool InitGdiPlus(GdiPlusApi* api) {
     api->graphicsClear  = reinterpret_cast<FnGdipGraphicsClear>(GetProcAddress(api->dll, "GdipGraphicsClear"));
     api->drawImageRectI = reinterpret_cast<FnGdipDrawImageRectI>(GetProcAddress(api->dll, "GdipDrawImageRectI"));
     api->deleteGraphics = reinterpret_cast<FnGdipDeleteGraphics>(GetProcAddress(api->dll, "GdipDeleteGraphics"));
+    api->createFromHdc  = reinterpret_cast<FnGdipCreateFromHDC>(GetProcAddress(api->dll, "GdipCreateFromHDC"));
     api->disposeImage   = reinterpret_cast<FnGdipDisposeImage>(GetProcAddress(api->dll, "GdipDisposeImage"));
 
     if (!api->startup || !api->shutdown || !api->getEncSize || !api->getEncoders ||
@@ -713,6 +716,68 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         return 0;
     }
     return pagesWritten;
+}
+
+HBITMAP CreateThumbnailBitmap(const wchar_t* imagePath, int boxW, int boxH, COLORREF bgColor) {
+    if (!imagePath || boxW <= 0 || boxH <= 0) return nullptr;
+
+    GdiPlusApi api;
+    if (!InitGdiPlus(&api) || !api.createFromHdc || !api.drawImageRectI || !api.deleteGraphics) {
+        ShutdownGdiPlus(&api);
+        return nullptr;
+    }
+
+    Gdiplus::GpImage* img = nullptr;
+    if (api.loadImage(imagePath, &img) != Gdiplus::Ok || !img) {
+        ShutdownGdiPlus(&api);
+        return nullptr;
+    }
+
+    ApplyExifOrientation(api, img);
+    UINT imgW = 0, imgH = 0;
+    api.getWidth(img, &imgW);
+    api.getHeight(img, &imgH);
+
+    HBITMAP hbm = nullptr;
+    if (imgW > 0 && imgH > 0) {
+        HDC hdcScreen = GetDC(nullptr);
+        if (hdcScreen) {
+            HDC hdcMem = CreateCompatibleDC(hdcScreen);
+            hbm = CreateCompatibleBitmap(hdcScreen, boxW, boxH);
+            if (hdcMem && hbm) {
+                HGDIOBJ oldBm = SelectObject(hdcMem, hbm);
+                RECT rc = { 0, 0, boxW, boxH };
+                HBRUSH hBr = CreateSolidBrush(bgColor);
+                FillRect(hdcMem, &rc, hBr);
+                DeleteObject(hBr);
+
+                int drawW = boxW;
+                int drawH = boxH;
+                if (static_cast<unsigned long long>(imgW) * boxH >= static_cast<unsigned long long>(boxW) * imgH) {
+                    drawH = static_cast<int>((static_cast<unsigned long long>(boxW) * imgH + imgW / 2) / imgW);
+                } else {
+                    drawW = static_cast<int>((static_cast<unsigned long long>(boxH) * imgW + imgH / 2) / imgH);
+                }
+                if (drawW < 1) drawW = 1;
+                if (drawH < 1) drawH = 1;
+                int dx = (boxW - drawW) / 2;
+                int dy = (boxH - drawH) / 2;
+
+                Gdiplus::GpGraphics* gfx = nullptr;
+                if (api.createFromHdc(hdcMem, &gfx) == Gdiplus::Ok && gfx) {
+                    api.drawImageRectI(gfx, img, dx, dy, drawW, drawH);
+                    api.deleteGraphics(gfx);
+                }
+                SelectObject(hdcMem, oldBm);
+            }
+            if (hdcMem) DeleteDC(hdcMem);
+            ReleaseDC(nullptr, hdcScreen);
+        }
+    }
+
+    api.disposeImage(img);
+    ShutdownGdiPlus(&api);
+    return hbm;
 }
 
 } // namespace TigleI2P
