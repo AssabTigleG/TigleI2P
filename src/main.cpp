@@ -2,6 +2,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <uxtheme.h>
@@ -23,7 +24,7 @@
 
 namespace {
 
-constexpr int kMaxImages = 256;
+constexpr int kMaxImages = 1024;
 constexpr wchar_t MAIN_CLASS[]    = L"TigleI2PMainWindowClass";
 constexpr wchar_t PREVIEW_CLASS[] = L"TigleI2PPreviewClass";
 
@@ -220,6 +221,50 @@ void SaveUiSettings() {
     }
 }
 
+void ReadIniPdfOptions(TigleI2P::PdfOptions* opts, bool* openAfter) {
+    if (openAfter) *openAfter = false;
+    wchar_t ini[MAX_PATH] = {};
+    if (!GetIniPath(ini, MAX_PATH) || GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return;
+
+    int comp = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"CompMode", 0, ini));
+    opts->compression = (comp == 1) ? TigleI2P::CompressionMode::LosslessFlate :
+                        (comp == 2) ? TigleI2P::CompressionMode::JpegPassthrough :
+                                      TigleI2P::CompressionMode::Jpeg;
+
+    int jq = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"JpegQuality", 85, ini));
+    if (jq < 1) jq = 1;
+    if (jq > 100) jq = 100;
+    opts->jpegQuality = jq;
+
+    int ps = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"PageSize", 0, ini));
+    opts->pageSize = (ps == 1) ? TigleI2P::PageSizePreset::A4 :
+                     (ps == 2) ? TigleI2P::PageSizePreset::Letter : TigleI2P::PageSizePreset::FitImage;
+
+    int ori = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"Orientation", 0, ini));
+    opts->orientation = (ori == 1) ? TigleI2P::OrientationMode::Portrait :
+                        (ori == 2) ? TigleI2P::OrientationMode::Landscape : TigleI2P::OrientationMode::Auto;
+
+    int mg = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"Margin", 0, ini));
+    static const int kMargins[] = { 0, 10, 20, 36 };
+    opts->marginPt = (mg >= 0 && mg < 4) ? kMargins[mg] : 0;
+
+    int sc = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"Scale", 0, ini));
+    if (sc == 1) opts->targetDpi = 150;
+    else if (sc == 2) opts->targetDpi = 300;
+    else if (sc == 3) opts->uniformWidth = true;
+
+    int md = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"MaxDim", 0, ini));
+    static const int kMaxDims[] = { 0, 1920, 1600, 1280, 1024 };
+    opts->maxDimPx = (md >= 0 && md < 5) ? kMaxDims[md] : 0;
+
+    int tm = static_cast<int>(GetPrivateProfileIntW(L"TigleI2P", L"TargetMb", 0, ini));
+    static const int kTargets[] = { 0, 2, 5, 10, 20 };
+    opts->targetSizeMb = (tm >= 0 && tm < 5) ? kTargets[tm] : 0;
+
+    opts->pageNumbers = (GetPrivateProfileIntW(L"TigleI2P", L"PageNum", 0, ini) != 0);
+    if (openAfter) *openAfter = (GetPrivateProfileIntW(L"TigleI2P", L"OpenAfter", 0, ini) != 0);
+}
+
 bool IsSupportedImageExt(const wchar_t* path) {
     const wchar_t* dot = TigleI2P::StrFindLast(path, L'.');
     if (!dot) return false;
@@ -276,12 +321,74 @@ void MakeDefaultPdfPath(const wchar_t* firstImage, wchar_t* outPdf, size_t outCo
     }
 }
 
-constexpr wchar_t kCtxMenuKey[] = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\TigleI2P";
-constexpr wchar_t kCtxCmdKey[]  = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\TigleI2P\\command";
+void MakeBatchPdfPath(const wchar_t* firstImagePath, wchar_t* outPdf, size_t outCount) {
+    const wchar_t* lastSlash = TigleI2P::StrFindLast(firstImagePath, L'\\');
+    if (!lastSlash || lastSlash == firstImagePath) {
+        MakeDefaultPdfPath(firstImagePath, outPdf, outCount);
+        return;
+    }
+    size_t dirLen = static_cast<size_t>(lastSlash - firstImagePath);
+    if (dirLen <= 2 && firstImagePath[1] == L':') {
+        MakeDefaultPdfPath(firstImagePath, outPdf, outCount);
+        return;
+    }
+    wchar_t dir[MAX_PATH] = {};
+    if (dirLen >= MAX_PATH) dirLen = MAX_PATH - 1;
+    for (size_t i = 0; i < dirLen; ++i) dir[i] = firstImagePath[i];
+    dir[dirLen] = L'\0';
+
+    const wchar_t* parentSlash = TigleI2P::StrFindLast(dir, L'\\');
+    const wchar_t* folderName = parentSlash ? (parentSlash + 1) : dir;
+    if (!folderName || folderName[0] == L'\0') {
+        MakeDefaultPdfPath(firstImagePath, outPdf, outCount);
+        return;
+    }
+    TigleI2P::StrCopy(outPdf, outCount, dir);
+    size_t pos = TigleI2P::StrLen(outPdf);
+    TigleI2P::StrCopy(outPdf + pos, outCount - pos, L"\\");
+    pos = TigleI2P::StrLen(outPdf);
+    TigleI2P::StrCopy(outPdf + pos, outCount - pos, folderName);
+    pos = TigleI2P::StrLen(outPdf);
+    TigleI2P::StrCopy(outPdf + pos, outCount - pos, L".pdf");
+}
+
+void AddImagePath(const wchar_t* path);
+void SortPathRangeNatural(int startIdx, int endIdx);
+void ScanFolderRecursive(const wchar_t* folder);
+
+enum class ComDropMode {
+    None = 0,
+    SinglePdf,
+    SplitPdf,
+    OpenGui,
+};
+
+constexpr GUID kClsidDropSingle = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x01 } };
+constexpr GUID kClsidDropSplit  = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x02 } };
+constexpr GUID kClsidDropGui    = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x03 } };
+
+constexpr wchar_t kClsidStrSingle[] = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B301}";
+constexpr wchar_t kClsidStrSplit[]  = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B302}";
+constexpr wchar_t kClsidStrGui[]    = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B303}";
+
+constexpr wchar_t kCtxMenuKey[]      = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\TigleI2P";
+constexpr wchar_t kCtxCheckKey[]     = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\TigleI2P\\shell\\01_SinglePdf\\DropTarget";
+
+bool SetRegStr(HKEY root, const wchar_t* subKey, const wchar_t* valName, const wchar_t* data) {
+    HKEY hKey = nullptr;
+    DWORD disp = 0;
+    if (RegCreateKeyExW(root, subKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, &disp) != ERROR_SUCCESS) {
+        return false;
+    }
+    bool ok = (RegSetValueExW(hKey, valName, 0, REG_SZ, reinterpret_cast<const BYTE*>(data),
+                              static_cast<DWORD>((TigleI2P::StrLen(data) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS);
+    RegCloseKey(hKey);
+    return ok;
+}
 
 bool IsContextMenuInstalled() {
     HKEY hKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kCtxCmdKey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kCtxCheckKey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS) {
         return false;
     }
     RegCloseKey(hKey);
@@ -293,34 +400,241 @@ bool InstallContextMenu() {
     DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) return false;
 
-    HKEY hVerb = nullptr;
-    DWORD disp = 0;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kCtxMenuKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hVerb, &disp) != ERROR_SUCCESS) {
-        return false;
-    }
-    const wchar_t* label = L"Convert to PDF with TigleI2P";
-    RegSetValueExW(hVerb, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(label),
-                   static_cast<DWORD>((TigleI2P::StrLen(label) + 1) * sizeof(wchar_t)));
-    RegSetValueExW(hVerb, L"Icon", 0, REG_SZ, reinterpret_cast<const BYTE*>(exePath),
-                   static_cast<DWORD>((len + 1) * sizeof(wchar_t)));
-    RegCloseKey(hVerb);
+    SHDeleteKeyW(HKEY_CURRENT_USER, kCtxMenuKey);
 
-    HKEY hCmd = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, kCtxCmdKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hCmd, &disp) != ERROR_SUCCESS) {
-        return false;
+    bool ok = true;
+    ok &= SetRegStr(HKEY_CURRENT_USER, kCtxMenuKey, L"MUIVerb", L"TigleI2P");
+    ok &= SetRegStr(HKEY_CURRENT_USER, kCtxMenuKey, L"Icon", exePath);
+    ok &= SetRegStr(HKEY_CURRENT_USER, kCtxMenuKey, L"SubCommands", L"");
+    ok &= SetRegStr(HKEY_CURRENT_USER, kCtxMenuKey, L"MultiSelectModel", L"Player");
+
+    struct VerbDef {
+        const wchar_t* subName;
+        const wchar_t* label;
+        const wchar_t* clsidStr;
+        const wchar_t* cliFlag;
+    };
+    const VerbDef verbs[] = {
+        { L"01_SinglePdf", L"Convert to PDF (Single File)", kClsidStrSingle, L"--com-drop-single" },
+        { L"02_SplitPdf",  L"Convert to Separate PDFs",     kClsidStrSplit,  L"--com-drop-split"  },
+        { L"03_OpenGui",   L"Open in TigleI2P",             kClsidStrGui,    L"--com-drop-gui"    },
+    };
+
+    for (const auto& v : verbs) {
+        wchar_t verbKey[256] = {};
+        wsprintfW(verbKey, L"%s\\shell\\%s", kCtxMenuKey, v.subName);
+        ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, nullptr, v.label);
+        ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"MUIVerb", v.label);
+        ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"Icon", exePath);
+        ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"MultiSelectModel", L"Player");
+
+        wchar_t dtKey[280] = {};
+        wsprintfW(dtKey, L"%s\\DropTarget", verbKey);
+        ok &= SetRegStr(HKEY_CURRENT_USER, dtKey, L"CLSID", v.clsidStr);
+
+        wchar_t clsKey[128] = {};
+        wsprintfW(clsKey, L"Software\\Classes\\CLSID\\%s\\LocalServer32", v.clsidStr);
+        wchar_t cmd[MAX_PATH + 32] = {};
+        wsprintfW(cmd, L"\"%s\" %s", exePath, v.cliFlag);
+        ok &= SetRegStr(HKEY_CURRENT_USER, clsKey, nullptr, cmd);
     }
-    wchar_t cmd[MAX_PATH + 16] = {};
-    wsprintfW(cmd, L"\"%s\" \"%%1\"", exePath);
-    bool ok = (RegSetValueExW(hCmd, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd),
-                              static_cast<DWORD>((TigleI2P::StrLen(cmd) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS);
-    RegCloseKey(hCmd);
     return ok;
 }
 
 bool UninstallContextMenu() {
-    RegDeleteKeyW(HKEY_CURRENT_USER, kCtxCmdKey);
-    LSTATUS st = RegDeleteKeyW(HKEY_CURRENT_USER, kCtxMenuKey);
-    return (st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND);
+    SHDeleteKeyW(HKEY_CURRENT_USER, kCtxMenuKey);
+    const wchar_t* clsids[] = { kClsidStrSingle, kClsidStrSplit, kClsidStrGui };
+    for (const wchar_t* c : clsids) {
+        wchar_t clsKey[128] = {};
+        wsprintfW(clsKey, L"Software\\Classes\\CLSID\\%s", c);
+        SHDeleteKeyW(HKEY_CURRENT_USER, clsKey);
+    }
+    return true;
+}
+
+constexpr GUID kIidIUnknown      = { 0x00000000, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+constexpr GUID kIidIClassFactory = { 0x00000001, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+constexpr GUID kIidIDropTarget   = { 0x00000122, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+
+bool GuidEq(REFIID a, REFIID b) {
+    const auto* pa = reinterpret_cast<const unsigned int*>(&a);
+    const auto* pb = reinterpret_cast<const unsigned int*>(&b);
+    return pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2] && pa[3] == pb[3];
+}
+
+class TigleDropTarget final : public IDropTarget {
+public:
+    ComDropMode mode = ComDropMode::SinglePdf;
+    bool handled = false;
+    bool openGui = false;
+    int exitCode = 0;
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (GuidEq(riid, kIidIUnknown) || GuidEq(riid, kIidIDropTarget)) {
+            *ppv = static_cast<IDropTarget*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 1; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+
+    STDMETHODIMP DragEnter(IDataObject*, DWORD, POINTL, DWORD* pdwEffect) override {
+        if (pdwEffect) *pdwEffect = DROPEFFECT_COPY;
+        return S_OK;
+    }
+    STDMETHODIMP DragOver(DWORD, POINTL, DWORD* pdwEffect) override {
+        if (pdwEffect) *pdwEffect = DROPEFFECT_COPY;
+        return S_OK;
+    }
+    STDMETHODIMP DragLeave() override { return S_OK; }
+
+    STDMETHODIMP Drop(IDataObject* pDataObj, DWORD, POINTL, DWORD* pdwEffect) override {
+        if (pdwEffect) *pdwEffect = DROPEFFECT_COPY;
+        handled = true;
+        if (!pDataObj) {
+            exitCode = 1;
+            PostQuitMessage(1);
+            return E_INVALIDARG;
+        }
+
+        FORMATETC fmt = { CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+        STGMEDIUM stg = {};
+        if (SUCCEEDED(pDataObj->GetData(&fmt, &stg))) {
+            HDROP hDrop = static_cast<HDROP>(GlobalLock(stg.hGlobal));
+            if (hDrop) {
+                UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+                g_pathCount = 0;
+                for (UINT i = 0; i < count && g_pathCount < kMaxImages; ++i) {
+                    wchar_t path[MAX_PATH] = {};
+                    if (DragQueryFileW(hDrop, i, path, MAX_PATH)) {
+                        DWORD attr = GetFileAttributesW(path);
+                        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                            ScanFolderRecursive(path);
+                        } else {
+                            AddImagePath(path);
+                        }
+                    }
+                }
+                GlobalUnlock(stg.hGlobal);
+            }
+            ReleaseStgMedium(&stg);
+        }
+
+        if (g_pathCount > 1) {
+            SortPathRangeNatural(0, g_pathCount);
+        }
+
+        if (g_pathCount == 0) {
+            exitCode = 1;
+            PostQuitMessage(1);
+            return S_OK;
+        }
+
+        if (mode == ComDropMode::OpenGui) {
+            openGui = true;
+            PostQuitMessage(0);
+            return S_OK;
+        }
+
+        TigleI2P::PdfOptions opts;
+        bool openAfter = false;
+        ReadIniPdfOptions(&opts, &openAfter);
+
+        if (mode == ComDropMode::SplitPdf) {
+            int okCount = 0;
+            for (int i = 0; i < g_pathCount; ++i) {
+                wchar_t singleOut[MAX_PATH] = {};
+                MakeDefaultPdfPath(g_paths[i], singleOut, MAX_PATH);
+                const wchar_t* ptr = g_paths[i];
+                if (TigleI2P::BuildPdfFromImages(&ptr, 1, singleOut, opts) > 0) {
+                    ++okCount;
+                }
+            }
+            exitCode = (okCount > 0) ? 0 : 1;
+        } else {
+            wchar_t outPdf[MAX_PATH] = {};
+            if (g_pathCount == 1) {
+                MakeDefaultPdfPath(g_paths[0], outPdf, MAX_PATH);
+            } else {
+                MakeBatchPdfPath(g_paths[0], outPdf, MAX_PATH);
+            }
+            for (int i = 0; i < g_pathCount; ++i) {
+                g_exportPtrs[i] = g_paths[i];
+            }
+            int pages = TigleI2P::BuildPdfFromImages(g_exportPtrs, g_pathCount, outPdf, opts);
+            if (pages > 0 && openAfter) {
+                ShellExecuteW(nullptr, L"open", outPdf, nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            exitCode = (pages > 0) ? 0 : 1;
+        }
+
+        PostQuitMessage(exitCode);
+        return S_OK;
+    }
+};
+
+class TigleClassFactory final : public IClassFactory {
+public:
+    TigleDropTarget* target = nullptr;
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (GuidEq(riid, kIidIUnknown) || GuidEq(riid, kIidIClassFactory)) {
+            *ppv = static_cast<IClassFactory*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 1; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+
+    STDMETHODIMP CreateInstance(IUnknown* pUnkOuter, REFIID riid, void** ppv) override {
+        if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+        return target->QueryInterface(riid, ppv);
+    }
+    STDMETHODIMP LockServer(BOOL) override { return S_OK; }
+};
+
+int RunComDropServer(ComDropMode mode) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+        return 1;
+    }
+
+    TigleDropTarget dropTarget;
+    dropTarget.mode = mode;
+    TigleClassFactory factory;
+    factory.target = &dropTarget;
+
+    const GUID& clsid = (mode == ComDropMode::SplitPdf) ? kClsidDropSplit :
+                        (mode == ComDropMode::OpenGui)  ? kClsidDropGui : kClsidDropSingle;
+
+    DWORD regCookie = 0;
+    if (FAILED(CoRegisterClassObject(clsid, &factory, CLSCTX_LOCAL_SERVER, REGCLS_SINGLEUSE, &regCookie))) {
+        CoUninitialize();
+        return 1;
+    }
+
+    UINT_PTR timerId = SetTimer(nullptr, 0, 15000, nullptr);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        if (msg.message == WM_TIMER && !dropTarget.handled) {
+            PostQuitMessage(0);
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (timerId) KillTimer(nullptr, timerId);
+
+    CoRevokeClassObject(regCookie);
+    CoUninitialize();
+    return dropTarget.openGui ? -1 : dropTarget.exitCode;
 }
 
 int RunCli(int argc, wchar_t** argv) {
@@ -1240,6 +1554,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             LoadUiSettings();
             UpdateQualitySliderState();
             LayoutControls(hwnd);
+            if (g_pathCount > 0) {
+                RefreshListBox(0);
+            }
             return 0;
         }
 
@@ -1480,11 +1797,24 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv && argc > 1) {
-        int code = RunCli(argc, argv);
+        ComDropMode dropMode = ComDropMode::None;
+        for (int i = 1; i < argc; ++i) {
+            if (TigleI2P::StrEqI(argv[i], L"--com-drop-single")) dropMode = ComDropMode::SinglePdf;
+            else if (TigleI2P::StrEqI(argv[i], L"--com-drop-split")) dropMode = ComDropMode::SplitPdf;
+            else if (TigleI2P::StrEqI(argv[i], L"--com-drop-gui")) dropMode = ComDropMode::OpenGui;
+        }
+        if (dropMode != ComDropMode::None) {
+            LocalFree(argv);
+            int dropRes = RunComDropServer(dropMode);
+            if (dropRes >= 0) return dropRes;
+        } else {
+            int code = RunCli(argc, argv);
+            LocalFree(argv);
+            return code;
+        }
+    } else if (argv) {
         LocalFree(argv);
-        return code;
     }
-    if (argv) LocalFree(argv);
 
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
