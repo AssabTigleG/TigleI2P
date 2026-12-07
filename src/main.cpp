@@ -44,13 +44,24 @@ int g_pathCount = 0;
 int g_skippedDuplicates = 0;
 
 HWND g_hList = nullptr;
-HWND g_hQuality = nullptr;
-HWND g_hPageSize = nullptr;
-HWND g_hOrient = nullptr;
-HWND g_hMargin = nullptr;
+HWND g_hAdd = nullptr;
+HWND g_hUp = nullptr;
+HWND g_hDown = nullptr;
+HWND g_hRem = nullptr;
+HWND g_hClr = nullptr;
+HWND g_hSortAZ = nullptr;
+HWND g_hSortDate = nullptr;
+HWND g_hSortRev = nullptr;
 HWND g_hScale = nullptr;
 HWND g_hPageNum = nullptr;
 HWND g_hSplit = nullptr;
+HWND g_hExp = nullptr;
+HWND g_hQLbl = nullptr;
+HWND g_hQuality = nullptr;
+HWND g_hPLbl = nullptr;
+HWND g_hPageSize = nullptr;
+HWND g_hOrient = nullptr;
+HWND g_hMargin = nullptr;
 HWND g_hStatus = nullptr;
 HFONT g_hFont = nullptr;
 
@@ -498,6 +509,52 @@ int S(int px, int dpi) {
     return MulDiv(px, dpi, 96);
 }
 
+void LayoutControls(HWND hwnd) {
+    RECT rc = {};
+    GetClientRect(hwnd, &rc);
+    int w = rc.right;
+    int h = rc.bottom;
+    if (w <= 0 || h <= 0) return;
+
+    int dpi = static_cast<int>(GetDpiForWindow(hwnd));
+    if (dpi <= 0) dpi = 96;
+
+    int pad = S(12, dpi);
+    int sideW = S(104, dpi);
+    int sideX = w - pad - sideW;
+    int listW = sideX - pad * 2;
+    int bottomY = h - S(68, dpi);
+    int listH = bottomY - pad - S(8, dpi);
+    if (listW < S(120, dpi)) listW = S(120, dpi);
+    if (listH < S(120, dpi)) listH = S(120, dpi);
+
+    MoveWindow(g_hList, pad, pad, listW, listH, TRUE);
+
+    MoveWindow(g_hAdd,      sideX, pad,              sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hUp,       sideX, pad + S(32, dpi), sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hDown,     sideX, pad + S(62, dpi), sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hRem,      sideX, pad + S(92, dpi), sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hClr,      sideX, pad + S(122, dpi), sideW, S(26, dpi), TRUE);
+    MoveWindow(g_hSortAZ,   sideX, pad + S(152, dpi), S(32, dpi), S(24, dpi), TRUE);
+    MoveWindow(g_hSortDate, sideX + S(35, dpi), pad + S(152, dpi), S(35, dpi), S(24, dpi), TRUE);
+    MoveWindow(g_hSortRev,  sideX + S(73, dpi), pad + S(152, dpi), S(31, dpi), S(24, dpi), TRUE);
+    MoveWindow(g_hScale,    sideX, pad + S(182, dpi), sideW, S(120, dpi), TRUE);
+
+    int expY = bottomY - S(36, dpi);
+    MoveWindow(g_hPageNum,  sideX, expY - S(26, dpi), S(52, dpi), S(22, dpi), TRUE);
+    MoveWindow(g_hSplit,    sideX + S(54, dpi), expY - S(26, dpi), S(50, dpi), S(22, dpi), TRUE);
+    MoveWindow(g_hExp,      sideX, expY, sideW, S(30, dpi), TRUE);
+
+    MoveWindow(g_hQLbl,     pad,               bottomY + S(4, dpi), S(50, dpi), S(22, dpi), TRUE);
+    MoveWindow(g_hQuality,  pad + S(52, dpi),  bottomY,             S(142, dpi), S(140, dpi), TRUE);
+    MoveWindow(g_hPLbl,     pad + S(204, dpi), bottomY + S(4, dpi), S(38, dpi), S(22, dpi), TRUE);
+    MoveWindow(g_hPageSize, pad + S(244, dpi), bottomY,             S(86, dpi), S(120, dpi), TRUE);
+    MoveWindow(g_hOrient,   pad + S(336, dpi), bottomY,             S(82, dpi), S(120, dpi), TRUE);
+    MoveWindow(g_hMargin,   pad + S(424, dpi), bottomY,             S(68, dpi), S(120, dpi), TRUE);
+
+    MoveWindow(g_hStatus,   pad, h - S(28, dpi), w - pad * 2, S(20, dpi), TRUE);
+}
+
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
         case WM_CREATE: {
@@ -514,35 +571,35 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                       S(12, dpi), S(12, dpi), S(380, dpi), S(268, dpi),
                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LIST)), hInst, nullptr);
 
-            HWND hAdd = CreateWindowExW(0, L"BUTTON", L"Add Images...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                        S(404, dpi), S(12, dpi), S(100, dpi), S(28, dpi),
-                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_ADD)), hInst, nullptr);
-            HWND hUp = CreateWindowExW(0, L"BUTTON", L"Move Up", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                       S(404, dpi), S(44, dpi), S(100, dpi), S(26, dpi),
-                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_UP)), hInst, nullptr);
-            HWND hDown = CreateWindowExW(0, L"BUTTON", L"Move Down", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                         S(404, dpi), S(74, dpi), S(100, dpi), S(26, dpi),
-                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_DOWN)), hInst, nullptr);
-            HWND hRem = CreateWindowExW(0, L"BUTTON", L"Remove", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                        S(404, dpi), S(104, dpi), S(100, dpi), S(26, dpi),
-                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_REMOVE)), hInst, nullptr);
-            HWND hClr = CreateWindowExW(0, L"BUTTON", L"Clear", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                        S(404, dpi), S(134, dpi), S(100, dpi), S(26, dpi),
-                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CLEAR)), hInst, nullptr);
+            g_hAdd = CreateWindowExW(0, L"BUTTON", L"Add Images...", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                       S(404, dpi), S(12, dpi), S(100, dpi), S(28, dpi),
+                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_ADD)), hInst, nullptr);
+            g_hUp = CreateWindowExW(0, L"BUTTON", L"Move Up", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                      S(404, dpi), S(44, dpi), S(100, dpi), S(26, dpi),
+                                      hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_UP)), hInst, nullptr);
+            g_hDown = CreateWindowExW(0, L"BUTTON", L"Move Down", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                        S(404, dpi), S(74, dpi), S(100, dpi), S(26, dpi),
+                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_DOWN)), hInst, nullptr);
+            g_hRem = CreateWindowExW(0, L"BUTTON", L"Remove", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                       S(404, dpi), S(104, dpi), S(100, dpi), S(26, dpi),
+                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_REMOVE)), hInst, nullptr);
+            g_hClr = CreateWindowExW(0, L"BUTTON", L"Clear", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                       S(404, dpi), S(134, dpi), S(100, dpi), S(26, dpi),
+                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_CLEAR)), hInst, nullptr);
 
-            HWND hSortAZ = CreateWindowExW(0, L"BUTTON", L"A-Z", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                           S(404, dpi), S(164, dpi), S(32, dpi), S(24, dpi),
-                                           hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_NAME)), hInst, nullptr);
-            HWND hSortDate = CreateWindowExW(0, L"BUTTON", L"Date", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                             S(438, dpi), S(164, dpi), S(34, dpi), S(24, dpi),
-                                             hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_DATE)), hInst, nullptr);
-            HWND hSortRev = CreateWindowExW(0, L"BUTTON", L"Rev", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                            S(474, dpi), S(164, dpi), S(30, dpi), S(24, dpi),
-                                            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_REV)), hInst, nullptr);
+            g_hSortAZ = CreateWindowExW(0, L"BUTTON", L"A-Z", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                          S(404, dpi), S(164, dpi), S(32, dpi), S(24, dpi),
+                                          hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_NAME)), hInst, nullptr);
+            g_hSortDate = CreateWindowExW(0, L"BUTTON", L"Date", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                            S(438, dpi), S(164, dpi), S(34, dpi), S(24, dpi),
+                                            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_DATE)), hInst, nullptr);
+            g_hSortRev = CreateWindowExW(0, L"BUTTON", L"Rev", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                           S(474, dpi), S(164, dpi), S(30, dpi), S(24, dpi),
+                                           hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SORT_REV)), hInst, nullptr);
 
-            HWND hQLbl = CreateWindowExW(0, L"STATIC", L"Quality:", WS_CHILD | WS_VISIBLE,
-                                         S(12, dpi), S(292, dpi), S(50, dpi), S(22, dpi),
-                                         hwnd, nullptr, hInst, nullptr);
+            g_hQLbl = CreateWindowExW(0, L"STATIC", L"Quality:", WS_CHILD | WS_VISIBLE,
+                                        S(12, dpi), S(292, dpi), S(50, dpi), S(22, dpi),
+                                        hwnd, nullptr, hInst, nullptr);
             g_hQuality = CreateWindowExW(0, L"COMBOBOX", nullptr,
                                          WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
                                          S(64, dpi), S(288, dpi), S(142, dpi), S(140, dpi),
@@ -556,9 +613,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Keep Original JPEG"));
             SendMessageW(g_hQuality, CB_SETCURSEL, 0, 0);
 
-            HWND hPLbl = CreateWindowExW(0, L"STATIC", L"Page:", WS_CHILD | WS_VISIBLE,
-                                         S(216, dpi), S(292, dpi), S(38, dpi), S(22, dpi),
-                                         hwnd, nullptr, hInst, nullptr);
+            g_hPLbl = CreateWindowExW(0, L"STATIC", L"Page:", WS_CHILD | WS_VISIBLE,
+                                        S(216, dpi), S(292, dpi), S(38, dpi), S(22, dpi),
+                                        hwnd, nullptr, hInst, nullptr);
             g_hPageSize = CreateWindowExW(0, L"COMBOBOX", nullptr,
                                           WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
                                           S(256, dpi), S(288, dpi), S(88, dpi), S(120, dpi),
@@ -604,23 +661,38 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                                        S(458, dpi), S(224, dpi), S(50, dpi), S(22, dpi),
                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SPLIT)), hInst, nullptr);
 
-            HWND hExp = CreateWindowExW(0, L"BUTTON", L"Export PDF...", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                                        S(404, dpi), S(250, dpi), S(100, dpi), S(30, dpi),
-                                        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EXPORT)), hInst, nullptr);
+            g_hExp = CreateWindowExW(0, L"BUTTON", L"Export PDF...", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                                       S(404, dpi), S(250, dpi), S(100, dpi), S(30, dpi),
+                                       hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_EXPORT)), hInst, nullptr);
 
             g_hStatus = CreateWindowExW(0, L"STATIC", L"Drop images here or click Add Images...",
                                         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_PATHELLIPSIS,
                                         S(12, dpi), S(328, dpi), S(492, dpi), S(20, dpi),
                                         hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_STATUS)), hInst, nullptr);
 
-            HWND ctrls[] = { g_hList, hAdd, hUp, hDown, hRem, hClr, hSortAZ, hSortDate, hSortRev,
-                             hQLbl, g_hQuality, hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale,
-                             g_hPageNum, g_hSplit, hExp, g_hStatus };
+            HWND ctrls[] = { g_hList, g_hAdd, g_hUp, g_hDown, g_hRem, g_hClr, g_hSortAZ, g_hSortDate, g_hSortRev,
+                             g_hQLbl, g_hQuality, g_hPLbl, g_hPageSize, g_hOrient, g_hMargin, g_hScale,
+                             g_hPageNum, g_hSplit, g_hExp, g_hStatus };
             for (HWND c : ctrls) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
             }
 
             DragAcceptFiles(hwnd, TRUE);
+            LayoutControls(hwnd);
+            return 0;
+        }
+
+        case WM_SIZE: {
+            LayoutControls(hwnd);
+            return 0;
+        }
+
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            int dpi = static_cast<int>(GetDpiForSystem());
+            if (dpi <= 0) dpi = 96;
+            mmi->ptMinTrackSize.x = S(528, dpi);
+            mmi->ptMinTrackSize.y = S(390, dpi);
             return 0;
         }
 
@@ -756,7 +828,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     int dpi = static_cast<int>(GetDpiForSystem());
     if (dpi <= 0) dpi = 96;
     RECT wr = { 0, 0, S(520, dpi), S(360, dpi) };
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
 
     HWND hwnd = CreateWindowExW(0, MAIN_CLASS, L"TigleI2P — Image to PDF", style,
