@@ -447,20 +447,27 @@ void ScanFolderRecursive(const wchar_t* folder);
 enum class ComDropMode {
     None = 0,
     SinglePdf,
+    Compact5Mb,
+    LosslessPdf,
     SplitPdf,
     OpenGui,
 };
 
-constexpr GUID kClsidDropSingle = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x01 } };
-constexpr GUID kClsidDropSplit  = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x02 } };
-constexpr GUID kClsidDropGui    = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x03 } };
+constexpr GUID kClsidDropSingle   = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x01 } };
+constexpr GUID kClsidDropSplit    = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x02 } };
+constexpr GUID kClsidDropGui      = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x03 } };
+constexpr GUID kClsidDropCompact  = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x04 } };
+constexpr GUID kClsidDropLossless = { 0x7B6E3A10, 0x4D2C, 0x4F8B, { 0x9A, 0x11, 0x2E, 0x8C, 0x01, 0xA2, 0xB3, 0x05 } };
 
-constexpr wchar_t kClsidStrSingle[] = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B301}";
-constexpr wchar_t kClsidStrSplit[]  = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B302}";
-constexpr wchar_t kClsidStrGui[]    = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B303}";
+constexpr wchar_t kClsidStrSingle[]   = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B301}";
+constexpr wchar_t kClsidStrSplit[]    = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B302}";
+constexpr wchar_t kClsidStrGui[]      = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B303}";
+constexpr wchar_t kClsidStrCompact[]  = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B304}";
+constexpr wchar_t kClsidStrLossless[] = L"{7B6E3A10-4D2C-4F8B-9A11-2E8C01A2B305}";
 
-constexpr wchar_t kCtxMenuKey[]      = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\TigleI2P";
-constexpr wchar_t kCtxCheckKey[]     = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\TigleI2P\\shell\\01_SinglePdf\\DropTarget";
+constexpr wchar_t kCtxMenuKey[]    = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\TigleI2P";
+constexpr wchar_t kCtxDirMenuKey[] = L"Software\\Classes\\Directory\\shell\\TigleI2P";
+constexpr wchar_t kCtxCheckKey[]   = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\TigleI2P\\shell\\02_Compact5Mb\\DropTarget";
 
 bool SetRegStr(HKEY root, const wchar_t* subKey, const wchar_t* valName, const wchar_t* data) {
     HKEY hKey = nullptr;
@@ -488,14 +495,6 @@ bool InstallContextMenu() {
     DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) return false;
 
-    SHDeleteKeyW(HKEY_CURRENT_USER, kCtxMenuKey);
-
-    bool ok = true;
-    ok &= SetRegStr(HKEY_CURRENT_USER, kCtxMenuKey, L"MUIVerb", L"TigleI2P");
-    ok &= SetRegStr(HKEY_CURRENT_USER, kCtxMenuKey, L"Icon", exePath);
-    ok &= SetRegStr(HKEY_CURRENT_USER, kCtxMenuKey, L"SubCommands", L"");
-    ok &= SetRegStr(HKEY_CURRENT_USER, kCtxMenuKey, L"MultiSelectModel", L"Player");
-
     struct VerbDef {
         const wchar_t* subName;
         const wchar_t* label;
@@ -503,35 +502,52 @@ bool InstallContextMenu() {
         const wchar_t* cliFlag;
     };
     const VerbDef verbs[] = {
-        { L"01_SinglePdf", L"Convert to PDF (Single File)", kClsidStrSingle, L"--com-drop-single" },
-        { L"02_SplitPdf",  L"Convert to Separate PDFs",     kClsidStrSplit,  L"--com-drop-split"  },
-        { L"03_OpenGui",   L"Open in TigleI2P",             kClsidStrGui,    L"--com-drop-gui"    },
+        { L"01_SinglePdf",  L"Convert to PDF (Single File)",      kClsidStrSingle,   L"--com-drop-single"   },
+        { L"02_Compact5Mb", L"Convert to Compact PDF (<= 5 MB)",  kClsidStrCompact,  L"--com-drop-compact"  },
+        { L"03_Lossless",   L"Convert to PDF (Lossless)",         kClsidStrLossless, L"--com-drop-lossless" },
+        { L"04_SplitPdf",   L"Convert to Separate PDFs",          kClsidStrSplit,    L"--com-drop-split"    },
+        { L"05_OpenGui",    L"Open in TigleI2P",                  kClsidStrGui,      L"--com-drop-gui"      },
     };
 
+    bool ok = true;
     for (const auto& v : verbs) {
-        wchar_t verbKey[256] = {};
-        wsprintfW(verbKey, L"%s\\shell\\%s", kCtxMenuKey, v.subName);
-        ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, nullptr, v.label);
-        ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"MUIVerb", v.label);
-        ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"Icon", exePath);
-        ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"MultiSelectModel", L"Player");
-
-        wchar_t dtKey[280] = {};
-        wsprintfW(dtKey, L"%s\\DropTarget", verbKey);
-        ok &= SetRegStr(HKEY_CURRENT_USER, dtKey, L"CLSID", v.clsidStr);
-
         wchar_t clsKey[128] = {};
         wsprintfW(clsKey, L"Software\\Classes\\CLSID\\%s\\LocalServer32", v.clsidStr);
         wchar_t cmd[MAX_PATH + 32] = {};
         wsprintfW(cmd, L"\"%s\" %s", exePath, v.cliFlag);
         ok &= SetRegStr(HKEY_CURRENT_USER, clsKey, nullptr, cmd);
     }
+
+    const wchar_t* roots[] = { kCtxMenuKey, kCtxDirMenuKey };
+    for (const wchar_t* rootKey : roots) {
+        SHDeleteKeyW(HKEY_CURRENT_USER, rootKey);
+        ok &= SetRegStr(HKEY_CURRENT_USER, rootKey, L"MUIVerb", L"TigleI2P");
+        ok &= SetRegStr(HKEY_CURRENT_USER, rootKey, L"Icon", exePath);
+        ok &= SetRegStr(HKEY_CURRENT_USER, rootKey, L"SubCommands", L"");
+        ok &= SetRegStr(HKEY_CURRENT_USER, rootKey, L"MultiSelectModel", L"Player");
+
+        for (const auto& v : verbs) {
+            wchar_t verbKey[256] = {};
+            wsprintfW(verbKey, L"%s\\shell\\%s", rootKey, v.subName);
+            ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, nullptr, v.label);
+            ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"MUIVerb", v.label);
+            ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"Icon", exePath);
+            ok &= SetRegStr(HKEY_CURRENT_USER, verbKey, L"MultiSelectModel", L"Player");
+
+            wchar_t dtKey[280] = {};
+            wsprintfW(dtKey, L"%s\\DropTarget", verbKey);
+            ok &= SetRegStr(HKEY_CURRENT_USER, dtKey, L"CLSID", v.clsidStr);
+        }
+    }
     return ok;
 }
 
 bool UninstallContextMenu() {
     SHDeleteKeyW(HKEY_CURRENT_USER, kCtxMenuKey);
-    const wchar_t* clsids[] = { kClsidStrSingle, kClsidStrSplit, kClsidStrGui };
+    SHDeleteKeyW(HKEY_CURRENT_USER, kCtxDirMenuKey);
+    const wchar_t* clsids[] = {
+        kClsidStrSingle, kClsidStrCompact, kClsidStrLossless, kClsidStrSplit, kClsidStrGui
+    };
     for (const wchar_t* c : clsids) {
         wchar_t clsKey[128] = {};
         wsprintfW(clsKey, L"Software\\Classes\\CLSID\\%s", c);
@@ -632,6 +648,16 @@ public:
         bool openAfter = false;
         ReadIniPdfOptions(&opts, &openAfter);
 
+        if (mode == ComDropMode::Compact5Mb) {
+            opts.compression = TigleI2P::CompressionMode::Jpeg;
+            opts.jpegQuality = 65;
+            opts.maxDimPx = 1600;
+            opts.targetSizeMb = 5;
+        } else if (mode == ComDropMode::LosslessPdf) {
+            opts.compression = TigleI2P::CompressionMode::LosslessFlate;
+            opts.targetSizeMb = 0;
+        }
+
         if (mode == ComDropMode::SplitPdf) {
             int okCount = 0;
             for (int i = 0; i < g_pathCount; ++i) {
@@ -699,8 +725,10 @@ int RunComDropServer(ComDropMode mode) {
     TigleClassFactory factory;
     factory.target = &dropTarget;
 
-    const GUID& clsid = (mode == ComDropMode::SplitPdf) ? kClsidDropSplit :
-                        (mode == ComDropMode::OpenGui)  ? kClsidDropGui : kClsidDropSingle;
+    const GUID& clsid = (mode == ComDropMode::Compact5Mb)  ? kClsidDropCompact :
+                        (mode == ComDropMode::LosslessPdf) ? kClsidDropLossless :
+                        (mode == ComDropMode::SplitPdf)    ? kClsidDropSplit :
+                        (mode == ComDropMode::OpenGui)     ? kClsidDropGui : kClsidDropSingle;
 
     DWORD regCookie = 0;
     if (FAILED(CoRegisterClassObject(clsid, &factory, CLSCTX_LOCAL_SERVER, REGCLS_SINGLEUSE, &regCookie))) {
@@ -1890,6 +1918,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         ComDropMode dropMode = ComDropMode::None;
         for (int i = 1; i < argc; ++i) {
             if (TigleI2P::StrEqI(argv[i], L"--com-drop-single")) dropMode = ComDropMode::SinglePdf;
+            else if (TigleI2P::StrEqI(argv[i], L"--com-drop-compact")) dropMode = ComDropMode::Compact5Mb;
+            else if (TigleI2P::StrEqI(argv[i], L"--com-drop-lossless")) dropMode = ComDropMode::LosslessPdf;
             else if (TigleI2P::StrEqI(argv[i], L"--com-drop-split")) dropMode = ComDropMode::SplitPdf;
             else if (TigleI2P::StrEqI(argv[i], L"--com-drop-gui")) dropMode = ComDropMode::OpenGui;
         }
