@@ -23,6 +23,12 @@ using FnGdipBitmapUnlockBits = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpBitmap*
 using FnGdipGetPropertyItemSize = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, PROPID, UINT*);
 using FnGdipGetPropertyItem = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, PROPID, UINT, Gdiplus::PropertyItem*);
 using FnGdipImageRotateFlip = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, Gdiplus::RotateFlipType);
+using FnGdipGetImagePixelFormat = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, Gdiplus::PixelFormat*);
+using FnGdipCreateBitmapFromScan0 = Gdiplus::GpStatus(WINGDIPAPI*)(INT, INT, INT, Gdiplus::PixelFormat, BYTE*, Gdiplus::GpBitmap**);
+using FnGdipGetImageGraphicsContext = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*, Gdiplus::GpGraphics**);
+using FnGdipGraphicsClear = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::ARGB);
+using FnGdipDrawImageRectI = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*, Gdiplus::GpImage*, INT, INT, INT, INT);
+using FnGdipDeleteGraphics = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpGraphics*);
 using FnGdipDisposeImage = Gdiplus::GpStatus(WINGDIPAPI*)(Gdiplus::GpImage*);
 
 struct GdiPlusApi {
@@ -41,6 +47,12 @@ struct GdiPlusApi {
     FnGdipGetPropertyItemSize getPropSize = nullptr;
     FnGdipGetPropertyItem getProp = nullptr;
     FnGdipImageRotateFlip rotateFlip = nullptr;
+    FnGdipGetImagePixelFormat getPixelFormat = nullptr;
+    FnGdipCreateBitmapFromScan0 createBitmap = nullptr;
+    FnGdipGetImageGraphicsContext getGraphics = nullptr;
+    FnGdipGraphicsClear graphicsClear = nullptr;
+    FnGdipDrawImageRectI drawImageRectI = nullptr;
+    FnGdipDeleteGraphics deleteGraphics = nullptr;
     FnGdipDisposeImage disposeImage = nullptr;
     CLSID jpegClsid = {};
     bool hasJpeg = false;
@@ -82,10 +94,16 @@ bool InitGdiPlus(GdiPlusApi* api) {
     api->saveToStream = reinterpret_cast<FnGdipSaveImageToStream>(GetProcAddress(api->dll, "GdipSaveImageToStream"));
     api->lockBits     = reinterpret_cast<FnGdipBitmapLockBits>(GetProcAddress(api->dll, "GdipBitmapLockBits"));
     api->unlockBits   = reinterpret_cast<FnGdipBitmapUnlockBits>(GetProcAddress(api->dll, "GdipBitmapUnlockBits"));
-    api->getPropSize  = reinterpret_cast<FnGdipGetPropertyItemSize>(GetProcAddress(api->dll, "GdipGetPropertyItemSize"));
-    api->getProp      = reinterpret_cast<FnGdipGetPropertyItem>(GetProcAddress(api->dll, "GdipGetPropertyItem"));
-    api->rotateFlip   = reinterpret_cast<FnGdipImageRotateFlip>(GetProcAddress(api->dll, "GdipImageRotateFlip"));
-    api->disposeImage = reinterpret_cast<FnGdipDisposeImage>(GetProcAddress(api->dll, "GdipDisposeImage"));
+    api->getPropSize    = reinterpret_cast<FnGdipGetPropertyItemSize>(GetProcAddress(api->dll, "GdipGetPropertyItemSize"));
+    api->getProp        = reinterpret_cast<FnGdipGetPropertyItem>(GetProcAddress(api->dll, "GdipGetPropertyItem"));
+    api->rotateFlip     = reinterpret_cast<FnGdipImageRotateFlip>(GetProcAddress(api->dll, "GdipImageRotateFlip"));
+    api->getPixelFormat = reinterpret_cast<FnGdipGetImagePixelFormat>(GetProcAddress(api->dll, "GdipGetImagePixelFormat"));
+    api->createBitmap   = reinterpret_cast<FnGdipCreateBitmapFromScan0>(GetProcAddress(api->dll, "GdipCreateBitmapFromScan0"));
+    api->getGraphics    = reinterpret_cast<FnGdipGetImageGraphicsContext>(GetProcAddress(api->dll, "GdipGetImageGraphicsContext"));
+    api->graphicsClear  = reinterpret_cast<FnGdipGraphicsClear>(GetProcAddress(api->dll, "GdipGraphicsClear"));
+    api->drawImageRectI = reinterpret_cast<FnGdipDrawImageRectI>(GetProcAddress(api->dll, "GdipDrawImageRectI"));
+    api->deleteGraphics = reinterpret_cast<FnGdipDeleteGraphics>(GetProcAddress(api->dll, "GdipDeleteGraphics"));
+    api->disposeImage   = reinterpret_cast<FnGdipDisposeImage>(GetProcAddress(api->dll, "GdipDisposeImage"));
 
     if (!api->startup || !api->shutdown || !api->getEncSize || !api->getEncoders ||
         !api->loadImage || !api->getWidth || !api->getHeight || !api->saveToStream ||
@@ -139,6 +157,37 @@ WORD ApplyExifOrientation(const GdiPlusApi& api, Gdiplus::GpImage* img) {
 
     HeapFree(GetProcessHeap(), 0, item);
     return orient;
+}
+
+Gdiplus::GpImage* CompositeWhiteIfAlpha(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h) {
+    if (!img || w == 0 || h == 0 || !api.getPixelFormat || !api.createBitmap ||
+        !api.getGraphics || !api.graphicsClear || !api.drawImageRectI || !api.deleteGraphics) {
+        return img;
+    }
+
+    Gdiplus::PixelFormat fmt = 0;
+    if (api.getPixelFormat(img, &fmt) != Gdiplus::Ok) return img;
+
+    constexpr Gdiplus::PixelFormat kAlphaFlag = 0x00040000;
+    constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
+    if ((fmt & kAlphaFlag) == 0) return img;
+
+    Gdiplus::GpBitmap* opaque = nullptr;
+    if (api.createBitmap(static_cast<INT>(w), static_cast<INT>(h), 0, kFormat24bppRGB, nullptr, &opaque) != Gdiplus::Ok || !opaque) {
+        return img;
+    }
+
+    Gdiplus::GpGraphics* gfx = nullptr;
+    if (api.getGraphics(opaque, &gfx) == Gdiplus::Ok && gfx) {
+        api.graphicsClear(gfx, 0xFFFFFFFF);
+        api.drawImageRectI(gfx, img, 0, 0, static_cast<INT>(w), static_cast<INT>(h));
+        api.deleteGraphics(gfx);
+        api.disposeImage(img);
+        return opaque;
+    }
+
+    api.disposeImage(opaque);
+    return img;
 }
 
 void ShutdownGdiPlus(GdiPlusApi* api) {
@@ -304,6 +353,8 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
         UINT imgW = 0, imgH = 0;
         api.getWidth(img, &imgW);
         api.getHeight(img, &imgH);
+
+        img = CompositeWhiteIfAlpha(api, img, imgW, imgH);
 
         BYTE* imgBytes = nullptr;
         DWORD imgLen = 0;
