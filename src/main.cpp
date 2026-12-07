@@ -64,6 +64,9 @@ TigleI2P::QualityMode ParseQualityArg(const wchar_t* s, bool* ok) {
     if (TigleI2P::StrEqI(s, L"lossless") || TigleI2P::StrEqI(s, L"rgb")) {
         return TigleI2P::QualityMode::LosslessRgb;
     }
+    if (TigleI2P::StrEqI(s, L"passthrough") || TigleI2P::StrEqI(s, L"keep")) {
+        return TigleI2P::QualityMode::JpegPassthrough;
+    }
     if (TigleI2P::StrEq(s, L"100")) return TigleI2P::QualityMode::Jpeg100;
     if (TigleI2P::StrEq(s, L"85"))  return TigleI2P::QualityMode::Jpeg85;
     if (TigleI2P::StrEq(s, L"75"))  return TigleI2P::QualityMode::Jpeg75;
@@ -100,12 +103,12 @@ int RunCli(int argc, wchar_t** argv) {
             bool ok = false;
             quality = ParseQualityArg(argv[++i], &ok);
             if (!ok) {
-                WriteStdout(L"Invalid quality. Use: 100, 85, 75, 50, or lossless.\r\n");
+                WriteStdout(L"Invalid quality. Use: 100, 85, 75, 50, lossless, or passthrough.\r\n");
                 return 1;
             }
         } else if (TigleI2P::StrEqI(argv[i], L"-h") || TigleI2P::StrEqI(argv[i], L"/h") ||
                    TigleI2P::StrEqI(argv[i], L"--help") || TigleI2P::StrEqI(argv[i], L"/?")) {
-            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless]\r\n");
+            WriteStdout(L"Usage: TigleI2P.exe <img1> [img2 ...] [-o out.pdf] [-q 85|100|75|50|lossless|passthrough]\r\n");
             return 0;
         } else if (inputCount < kMaxImages) {
             inputs[inputCount++] = argv[i];
@@ -227,9 +230,10 @@ void OnExportPdf(HWND hwnd) {
         TigleI2P::QualityMode::Jpeg100,
         TigleI2P::QualityMode::Jpeg75,
         TigleI2P::QualityMode::Jpeg50,
-        TigleI2P::QualityMode::LosslessRgb
+        TigleI2P::QualityMode::LosslessRgb,
+        TigleI2P::QualityMode::JpegPassthrough
     };
-    TigleI2P::QualityMode mode = (sel >= 0 && sel < 5) ? kModes[sel] : TigleI2P::QualityMode::Jpeg85;
+    TigleI2P::QualityMode mode = (sel >= 0 && sel < 6) ? kModes[sel] : TigleI2P::QualityMode::Jpeg85;
 
     const wchar_t* ptrs[kMaxImages] = {};
     for (int i = 0; i < g_pathCount; ++i) {
@@ -297,7 +301,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
             SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100% (Max)"));
             SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"75% (Balanced)"));
             SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"50% (Compact)"));
-            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Lossless (RGB)"));
+            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Lossless (Flate)"));
+            SendMessageW(g_hQuality, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Keep Original JPEG"));
             SendMessageW(g_hQuality, CB_SETCURSEL, 0, 0);
 
             HWND hExp = CreateWindowExW(0, L"BUTTON", L"Export PDF...", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,

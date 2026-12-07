@@ -363,6 +363,43 @@ bool EncodeImageLosslessFlate(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT
     return ok;
 }
 
+bool ReadRawJpegBytes(const wchar_t* path, BYTE** outBuf, DWORD* outLen) {
+    if (!path) return false;
+    const wchar_t* dot = StrFindLast(path, L'.');
+    if (!dot || (!StrEqI(dot, L".jpg") && !StrEqI(dot, L".jpeg"))) {
+        return false;
+    }
+
+    HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+
+    LARGE_INTEGER li = {};
+    if (!GetFileSizeEx(hFile, &li) || li.QuadPart < 4 || li.QuadPart > 0x7FFFFFFFLL) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    DWORD size = static_cast<DWORD>(li.QuadPart);
+    auto* buf = static_cast<BYTE*>(HeapAlloc(GetProcessHeap(), 0, size));
+    if (!buf) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    DWORD read = 0;
+    BOOL ok = ReadFile(hFile, buf, size, &read, nullptr);
+    CloseHandle(hFile);
+
+    if (!ok || read != size || buf[0] != 0xFF || buf[1] != 0xD8) {
+        HeapFree(GetProcessHeap(), 0, buf);
+        return false;
+    }
+
+    *outBuf = buf;
+    *outLen = size;
+    return true;
+}
+
 bool ExtractRawRgb24(const GdiPlusApi& api, Gdiplus::GpImage* img, UINT w, UINT h, BYTE** outBuf, DWORD* outLen) {
     if (w == 0 || h == 0) return false;
     unsigned long long total = static_cast<unsigned long long>(w) * h * 3ULL;
@@ -439,20 +476,29 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
             continue;
         }
 
-        ApplyExifOrientation(api, img);
+        WORD orient = ApplyExifOrientation(api, img);
 
         UINT imgW = 0, imgH = 0;
         api.getWidth(img, &imgW);
         api.getHeight(img, &imgH);
 
-        img = CompositeWhiteIfAlpha(api, img, imgW, imgH);
+        Gdiplus::PixelFormat origFmt = 0;
+        if (api.getPixelFormat) {
+            api.getPixelFormat(img, &origFmt);
+        }
 
         BYTE* imgBytes = nullptr;
         DWORD imgLen = 0;
         bool isJpeg = false;
         bool isFlate = false;
 
-        if (imgW > 0 && imgH > 0) {
+        constexpr Gdiplus::PixelFormat kFormat24bppRGB = 0x00021808;
+        if (imgW > 0 && imgH > 0 && quality == QualityMode::JpegPassthrough &&
+            orient == 1 && origFmt == kFormat24bppRGB &&
+            ReadRawJpegBytes(imagePaths[i], &imgBytes, &imgLen)) {
+            isJpeg = true;
+        } else if (imgW > 0 && imgH > 0) {
+            img = CompositeWhiteIfAlpha(api, img, imgW, imgH);
             if (quality == QualityMode::LosslessRgb) {
                 if (EncodeImageLosslessFlate(api, img, imgW, imgH, &imgBytes, &imgLen)) {
                     isFlate = true;
@@ -460,7 +506,8 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
                     isJpeg = EncodeImageJpeg(api, img, 100, &imgBytes, &imgLen);
                 }
             } else {
-                isJpeg = EncodeImageJpeg(api, img, static_cast<ULONG>(quality), &imgBytes, &imgLen);
+                ULONG q = (quality == QualityMode::JpegPassthrough) ? 85UL : static_cast<ULONG>(quality);
+                isJpeg = EncodeImageJpeg(api, img, q, &imgBytes, &imgLen);
             }
         }
 

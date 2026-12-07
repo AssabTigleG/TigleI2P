@@ -8,7 +8,8 @@ enum class QualityMode {
     Jpeg75 = 75,
     Jpeg85 = 85,
     Jpeg100 = 100,
-    LosslessRgb = 0
+    LosslessRgb = 0,
+    JpegPassthrough = 1
 };
 
 // Converts imagePaths[0..imageCount-1] into a multi-page PDF at outPdfPath.
