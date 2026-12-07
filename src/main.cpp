@@ -40,6 +40,22 @@ constexpr int IDC_SORT_REV  = 118;
 constexpr int IDC_PREVIEW   = 119;
 constexpr int IDC_OPENAFTER = 120;
 
+constexpr UINT WM_APP_PROGRESS = WM_APP + 10;
+constexpr UINT WM_APP_DONE     = WM_APP + 11;
+
+struct ExportTask {
+    HWND hwnd = nullptr;
+    TigleI2P::PdfOptions opts;
+    bool splitMode = false;
+    bool openAfter = false;
+    int count = 0;
+    wchar_t outPath[MAX_PATH] = {};
+    wchar_t paths[kMaxImages][MAX_PATH] = {};
+    const wchar_t* ptrs[kMaxImages] = {};
+};
+
+bool g_exporting = false;
+
 wchar_t g_paths[kMaxImages][MAX_PATH] = {};
 const wchar_t* g_exportPtrs[kMaxImages] = {};
 int g_pathCount = 0;
@@ -476,64 +492,89 @@ void ReadGuiOptions(TigleI2P::PdfOptions* opts) {
     opts->pageNumbers = (SendMessageW(g_hPageNum, BM_GETCHECK, 0, 0) == BST_CHECKED);
 }
 
+void OnExportProgress(int current, int total, void* userData) {
+    HWND hwnd = static_cast<HWND>(userData);
+    if (hwnd) {
+        PostMessageW(hwnd, WM_APP_PROGRESS, static_cast<WPARAM>(current), static_cast<LPARAM>(total));
+    }
+}
+
+DWORD WINAPI ExportWorkerProc(LPVOID param) {
+    auto* task = static_cast<ExportTask*>(param);
+    int resultCount = 0;
+
+    if (task->splitMode) {
+        for (int i = 0; i < task->count; ++i) {
+            PostMessageW(task->hwnd, WM_APP_PROGRESS, static_cast<WPARAM>(i + 1), static_cast<LPARAM>(task->count));
+            wchar_t singleOut[MAX_PATH] = {};
+            MakeDefaultPdfPath(task->paths[i], singleOut, MAX_PATH);
+            if (TigleI2P::BuildPdfFromImages(&task->ptrs[i], 1, singleOut, task->opts) > 0) {
+                ++resultCount;
+            }
+        }
+    } else {
+        task->opts.progressFn = OnExportProgress;
+        task->opts.progressUserData = task->hwnd;
+        resultCount = TigleI2P::BuildPdfFromImages(task->ptrs, task->count, task->outPath, task->opts);
+    }
+
+    PostMessageW(task->hwnd, WM_APP_DONE, static_cast<WPARAM>(resultCount), reinterpret_cast<LPARAM>(task));
+    return 0;
+}
+
 void OnExportPdf(HWND hwnd) {
-    if (g_pathCount == 0) {
-        MessageBoxW(hwnd, L"Add at least one image first.", L"TigleI2P", MB_ICONINFORMATION | MB_OK);
+    if (g_exporting || g_pathCount == 0) {
+        if (g_pathCount == 0) {
+            MessageBoxW(hwnd, L"Add at least one image first.", L"TigleI2P", MB_ICONINFORMATION | MB_OK);
+        }
         return;
     }
 
     TigleI2P::PdfOptions opts;
     ReadGuiOptions(&opts);
-
-    opts.pageNumbers = (SendMessageW(g_hPageNum, BM_GETCHECK, 0, 0) == BST_CHECKED);
     bool splitMode = (SendMessageW(g_hSplit, BM_GETCHECK, 0, 0) == BST_CHECKED);
-
-    if (splitMode) {
-        int okCount = 0;
-        for (int i = 0; i < g_pathCount; ++i) {
-            const wchar_t* single = g_paths[i];
-            wchar_t singleOut[MAX_PATH] = {};
-            MakeDefaultPdfPath(single, singleOut, MAX_PATH);
-            if (TigleI2P::BuildPdfFromImages(&single, 1, singleOut, opts) > 0) {
-                ++okCount;
-            }
-        }
-        wchar_t msg[128] = {};
-        wsprintfW(msg, L"Exported %d individual PDF%s", okCount, (okCount == 1) ? L"" : L"s");
-        SetWindowTextW(g_hStatus, msg);
-        return;
-    }
+    bool openAfter = (SendMessageW(g_hOpenAfter, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
     wchar_t outPath[MAX_PATH] = {};
-    MakeDefaultPdfPath(g_paths[0], outPath, MAX_PATH);
-
-    OPENFILENAMEW sfn = { sizeof(sfn) };
-    sfn.hwndOwner = hwnd;
-    sfn.lpstrFilter = L"PDF Document (*.pdf)\0*.pdf\0";
-    sfn.lpstrDefExt = L"pdf";
-    sfn.lpstrFile = outPath;
-    sfn.nMaxFile = MAX_PATH;
-    sfn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-
-    if (!GetSaveFileNameW(&sfn)) return;
-
-    for (int i = 0; i < g_pathCount; ++i) {
-        g_exportPtrs[i] = g_paths[i];
+    if (!splitMode) {
+        MakeDefaultPdfPath(g_paths[0], outPath, MAX_PATH);
+        OPENFILENAMEW sfn = { sizeof(sfn) };
+        sfn.hwndOwner = hwnd;
+        sfn.lpstrFilter = L"PDF Document (*.pdf)\0*.pdf\0";
+        sfn.lpstrDefExt = L"pdf";
+        sfn.lpstrFile = outPath;
+        sfn.nMaxFile = MAX_PATH;
+        sfn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (!GetSaveFileNameW(&sfn)) return;
     }
 
-    int pages = TigleI2P::BuildPdfFromImages(g_exportPtrs, g_pathCount, outPath, opts);
-    if (pages > 0) {
-        wchar_t msg[384] = {};
-        const wchar_t* base = TigleI2P::StrFindLast(outPath, L'\\');
-        base = base ? (base + 1) : outPath;
-        wsprintfW(msg, L"Exported %d page%s to %s", pages, (pages == 1) ? L"" : L"s", base);
-        SetWindowTextW(g_hStatus, msg);
-        if (SendMessageW(g_hOpenAfter, BM_GETCHECK, 0, 0) == BST_CHECKED) {
-            ShellExecuteW(nullptr, L"open", outPath, nullptr, nullptr, SW_SHOWNORMAL);
-        }
+    auto* task = static_cast<ExportTask*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(ExportTask)));
+    if (!task) return;
+
+    task->hwnd = hwnd;
+    task->opts = opts;
+    task->splitMode = splitMode;
+    task->openAfter = openAfter;
+    task->count = g_pathCount;
+    TigleI2P::StrCopy(task->outPath, MAX_PATH, outPath);
+    for (int i = 0; i < g_pathCount; ++i) {
+        TigleI2P::StrCopy(task->paths[i], MAX_PATH, g_paths[i]);
+        task->ptrs[i] = task->paths[i];
+    }
+
+    g_exporting = true;
+    EnableWindow(g_hExp, FALSE);
+    EnableWindow(g_hAdd, FALSE);
+    SetWindowTextW(g_hStatus, L"Starting export...");
+
+    HANDLE hThread = CreateThread(nullptr, 0, ExportWorkerProc, task, 0, nullptr);
+    if (hThread) {
+        CloseHandle(hThread);
     } else {
-        MessageBoxW(hwnd, L"Failed to export PDF. Check file permissions and image formats.",
-                    L"TigleI2P Error", MB_ICONERROR | MB_OK);
+        HeapFree(GetProcessHeap(), 0, task);
+        g_exporting = false;
+        EnableWindow(g_hExp, TRUE);
+        EnableWindow(g_hAdd, TRUE);
     }
 }
 
@@ -809,6 +850,44 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
                 case IDC_EXPORT:
                     OnExportPdf(hwnd);
                     break;
+            }
+            return 0;
+        }
+
+        case WM_APP_PROGRESS: {
+            wchar_t prog[96] = {};
+            wsprintfW(prog, L"Exporting %d / %d...", static_cast<int>(wParam), static_cast<int>(lParam));
+            SetWindowTextW(g_hStatus, prog);
+            return 0;
+        }
+
+        case WM_APP_DONE: {
+            auto* task = reinterpret_cast<ExportTask*>(lParam);
+            int pages = static_cast<int>(wParam);
+            g_exporting = false;
+            EnableWindow(g_hExp, TRUE);
+            EnableWindow(g_hAdd, TRUE);
+
+            if (task) {
+                if (task->splitMode) {
+                    wchar_t msg[128] = {};
+                    wsprintfW(msg, L"Exported %d individual PDF%s", pages, (pages == 1) ? L"" : L"s");
+                    SetWindowTextW(g_hStatus, msg);
+                } else if (pages > 0) {
+                    wchar_t msg[384] = {};
+                    const wchar_t* base = TigleI2P::StrFindLast(task->outPath, L'\\');
+                    base = base ? (base + 1) : task->outPath;
+                    wsprintfW(msg, L"Exported %d page%s to %s", pages, (pages == 1) ? L"" : L"s", base);
+                    SetWindowTextW(g_hStatus, msg);
+                    if (task->openAfter) {
+                        ShellExecuteW(nullptr, L"open", task->outPath, nullptr, nullptr, SW_SHOWNORMAL);
+                    }
+                } else {
+                    SetWindowTextW(g_hStatus, L"Export failed.");
+                    MessageBoxW(hwnd, L"Failed to export PDF. Check file permissions and image formats.",
+                                L"TigleI2P Error", MB_ICONERROR | MB_OK);
+                }
+                HeapFree(GetProcessHeap(), 0, task);
             }
             return 0;
         }

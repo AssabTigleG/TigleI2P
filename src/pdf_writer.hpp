@@ -24,6 +24,8 @@ enum class OrientationMode {
     Landscape = 2
 };
 
+using PdfProgressFn = void(*)(int current, int total, void* userData);
+
 struct PdfOptions {
     QualityMode quality = QualityMode::Jpeg85;
     PageSizePreset pageSize = PageSizePreset::FitImage;
@@ -32,6 +34,8 @@ struct PdfOptions {
     int targetDpi = 96;
     bool uniformWidth = false;
     bool pageNumbers = false;
+    PdfProgressFn progressFn = nullptr;
+    void* progressUserData = nullptr;
 };
 
 // Converts imagePaths[0..imageCount-1] into a multi-page PDF at outPdfPath.

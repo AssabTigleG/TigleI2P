@@ -485,6 +485,10 @@ int BuildPdfFromImages(const wchar_t* const* imagePaths, int imageCount,
     int firstWidthPt = 0;
 
     for (int i = 0; i < imageCount && w.ok; ++i) {
+        if (opts.progressFn) {
+            opts.progressFn(i + 1, imageCount, opts.progressUserData);
+        }
+
         Gdiplus::GpImage* img = nullptr;
         if (api.loadImage(imagePaths[i], &img) != Gdiplus::Ok || !img) {
             continue;
